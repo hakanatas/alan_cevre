@@ -3,6 +3,22 @@
 İki işaret parmağıyla kameraya dikdörtgen çizip istenen alan ve çevreyi bulma oyunu.
 Tarayıcıda çalışır; el takibi MediaPipe ile cihazın kendisinde yapılır.
 
+## Seviyeler
+
+Oyun kendiliğinden ilerler; her seviyede 3 görev vardır ve görevler her seferinde karışık gelir.
+
+| Seviye | Hedef | Not |
+|---|---|---|
+| 1 · Alan | Yalnızca alan | Kenarlar en çok 4 birim |
+| 2 · Çevre | Yalnızca çevre | Kenarlar en çok 4 birim |
+| 3 · Alan + Çevre | İkisi birden | Küçük dikdörtgenler (alan ≤ 10) |
+| 4 · Usta | İkisi birden | Büyük dikdörtgenler; alttaki canlı sayılar gizli, çocuk kendisi sayar |
+
+- 4. seviye bitince oyun 1. seviyeden yeniden başlar.
+- 30 saniye kameraya el gösterilmezse yeni oyuncu var sayılır ve oyun başa döner.
+- Belirli bir seviyeden başlatmak için adresin sonuna `?seviye=3` ekleyin (ör. `http://localhost:8000/?seviye=3`).
+- Görev sayısı, süreler ve seviyeler `script.js` başındaki `TASKS_PER_LEVEL`, `IDLE_RESET_MS` ve `LEVELS` ile değiştirilebilir.
+
 ## Raspberry Pi kiosk kurulumu (bir kez)
 
 Pi internete bağlıyken:

@@ -21,12 +21,54 @@ const SMOOTHING = 0.5;             // 0 = yumuşatma yok, 1'e yaklaştıkça dah
 const HYSTERESIS = 0.15;           // birim sınırında titremeyi önleyen ölü bölge
 const LOCAL_MODEL = "hand_landmarker.task"; // repodaki model: çevrimdışı çalışır, 7.8 MB indirme yok
 
-const QUESTIONS_SOURCE = [
-    { area: 15, perimeter: 16 }, { area: 12, perimeter: 14 },
-    { area: 16, perimeter: 16 }, { area: 8, perimeter: 12 },
-    { area: 20, perimeter: 18 }, { area: 9, perimeter: 12 },
-    { area: 10, perimeter: 14 }, { area: 6, perimeter: 10 },
+const TASKS_PER_LEVEL = 3;
+const LEVEL_INTRO_MS = 3500;
+const IDLE_RESET_MS = 30000;       // bu süre el görünmezse yeni oyuncu var sayılır, 1. seviyeye dönülür
+
+// Ekrana ve kollara sığan dikdörtgenler: kenarlar 2–5 birim
+const RECTS = [];
+for (let w = 2; w <= 5; w++) for (let h = w; h <= 5; h++) RECTS.push({ w, h, area: w * h, perimeter: 2 * (w + h) });
+
+const uniq = (arr) => [...new Set(arr)];
+
+// Seviyeler: önce tek ölçü, sonra ikisi birden, en sonda canlı sayılar gizli.
+// ask: hangi ölçülerin hedeflendiği; live: alttaki "SENİN YAPTIĞIN" sayıları görünsün mü
+const LEVELS = [
+    {
+        name: "ALAN",
+        hint: "İstenen ALANDA bir dikdörtgen yap. İçindeki kareleri say!",
+        ask: { area: true, perimeter: false },
+        live: true,
+        pool: () => uniq(RECTS.filter((r) => r.h <= 4).map((r) => r.area)).map((area) => ({ area })),
+    },
+    {
+        name: "ÇEVRE",
+        hint: "İstenen ÇEVREDE bir dikdörtgen yap. Kenarları dolaş, birimleri say!",
+        ask: { area: false, perimeter: true },
+        live: true,
+        pool: () => uniq(RECTS.filter((r) => r.h <= 4).map((r) => r.perimeter)).map((perimeter) => ({ perimeter })),
+    },
+    {
+        name: "ALAN + ÇEVRE",
+        hint: "Hem alanı hem çevreyi tutturan dikdörtgeni bul!",
+        ask: { area: true, perimeter: true },
+        live: true,
+        pool: () => RECTS.filter((r) => r.area <= 10).map(({ area, perimeter }) => ({ area, perimeter })),
+    },
+    {
+        name: "USTA",
+        hint: "Sayılar artık gizli! Kareleri ve kenarları kendin say.",
+        ask: { area: true, perimeter: true },
+        live: false,
+        pool: () => RECTS.filter((r) => r.area >= 12).map(({ area, perimeter }) => ({ area, perimeter })),
+    },
 ];
+
+// Öğretmen için: index.html?seviye=3 → 3. seviyeden başla
+const START_LEVEL = Math.min(
+    LEVELS.length - 1,
+    Math.max(0, (parseInt(new URLSearchParams(location.search).get("seviye"), 10) || 1) - 1)
+);
 
 const PRAISE_MESSAGES = ["HARİKA!", "MÜKEMMEL!", "DOĞRU YAPTIN!", "SÜPERSİN!", "TEBRİKLER!", "BRAVO!"];
 
@@ -97,6 +139,15 @@ const timerValEl = $("timer-val");
 const elTargetArea = $("target-area");
 const elTargetPerim = $("target-perimeter");
 const elLevel = $("level-indicator");
+const elLevelName = $("level-name");
+const elLevelPips = $("level-pips");
+const elInstruction = $("instruction-text");
+const targetAreaItem = $("target-area-item");
+const targetPerimItem = $("target-perim-item");
+const targetDivider = $("target-divider");
+const levelOverlay = $("level-overlay");
+const successSubtitle = successOverlay.querySelector("p");
+const nextLabelEl = $("next-label");
 const elCurrentArea = $("current-area");
 const elCurrentPerim = $("current-perimeter");
 const boxUserArea = $("user-area-box");
@@ -107,9 +158,12 @@ const progressLine = document.querySelector(".progress-line");
 let handLandmarker = null;
 let lastVideoTime = -1;
 let results = null;
+let levelIndex = 0;
 let qIndex = 0;
 let questions = [];
 let isSuccess = false;
+let inIntro = false;
+let lastHandsSeen = 0;
 let frozenShape = null;
 let pixelsPerUnit = BASE_PIXELS_PER_UNIT;
 
@@ -124,12 +178,18 @@ let shownArea = -1;
 let shownPerim = -1;
 
 // --- HELPERS ---
-function shuffleQuestions() {
-    questions = [...QUESTIONS_SOURCE];
-    for (let i = questions.length - 1; i > 0; i--) {
+function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
-        [questions[i], questions[j]] = [questions[j], questions[i]];
+        [arr[i], arr[j]] = [arr[j], arr[i]];
     }
+    return arr;
+}
+
+const level = () => LEVELS[levelIndex];
+
+function isCorrect(q, area, perim) {
+    return (q.area === undefined || q.area === area) && (q.perimeter === undefined || q.perimeter === perim);
 }
 
 function showError(title, detail) {
@@ -246,11 +306,10 @@ async function start() {
         return;
     }
 
-    shuffleQuestions();
-    updateUI(questions[0]);
-
+    buildLevelPips();
     loadingScreen.style.opacity = 0;
     setTimeout(() => loadingScreen.classList.add("hidden"), 500);
+    startLevel(START_LEVEL);
 
     requestAnimationFrame(predictWebcam);
 }
@@ -265,10 +324,20 @@ function predictWebcam(now) {
 
     canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
 
+    if (results?.landmarks?.length) lastHandsSeen = now;
+
     if (isSuccess) {
         if (frozenShape) drawShape(frozenShape, true, false);
+    } else if (inIntro) {
+        clearOverlay();
     } else if (results?.landmarks) {
         processGameLogic(results.landmarks, now);
+    }
+
+    // Oyuncu gitti: bir sonraki çocuk baştan başlasın
+    const progressed = levelIndex !== START_LEVEL || qIndex > 0;
+    if (!isSuccess && !inIntro && progressed && now - lastHandsSeen > IDLE_RESET_MS) {
+        startLevel(START_LEVEL);
     }
 
     requestAnimationFrame(predictWebcam);
@@ -352,8 +421,7 @@ function processGameLogic(landmarks, now) {
 
     verdictGiven = true;
     holdStartTime = null;
-    const target = questions[qIndex];
-    if (area === target.area && perim === target.perimeter) {
+    if (isCorrect(questions[qIndex], area, perim)) {
         triggerSuccess(shape);
     } else {
         triggerFail(shape, now);
@@ -443,12 +511,15 @@ function updateStats(area, perim) {
     shownArea = area;
     shownPerim = perim;
 
-    elCurrentArea.innerText = area;
-    elCurrentPerim.innerText = perim;
+    const { live } = level();
+    const show = (n) => (live || n === 0 ? n : "?");
+    elCurrentArea.innerText = show(area);
+    elCurrentPerim.innerText = show(perim);
 
+    // Usta seviyesinde yeşil vurgu da cevabı ele verir; orada kapalı
     const target = questions[qIndex];
-    boxUserArea.classList.toggle("active-match", area === target.area);
-    boxUserPerim.classList.toggle("active-match", perim === target.perimeter);
+    boxUserArea.classList.toggle("active-match", live && area === target.area);
+    boxUserPerim.classList.toggle("active-match", live && perim === target.perimeter);
 }
 
 function setProgress(done, color) {
@@ -456,11 +527,58 @@ function setProgress(done, color) {
     progressLine.style.backgroundColor = color;
 }
 
-function updateUI(q) {
+function buildLevelPips() {
+    elLevelPips.replaceChildren(...LEVELS.map(() => document.createElement("span")));
+}
+
+function updateUI() {
+    const lv = level();
+    const q = questions[qIndex];
+    elLevelName.innerText = `SEVİYE ${levelIndex + 1} · ${lv.name}`;
     elLevel.innerText = `GÖREV ${qIndex + 1} / ${questions.length}`;
-    elTargetArea.innerText = q.area;
-    elTargetPerim.innerText = q.perimeter;
+    elInstruction.innerText = lv.hint;
+
+    targetAreaItem.classList.toggle("hidden", !lv.ask.area);
+    targetPerimItem.classList.toggle("hidden", !lv.ask.perimeter);
+    targetDivider.classList.toggle("hidden", !(lv.ask.area && lv.ask.perimeter));
+    if (lv.ask.area) elTargetArea.innerText = q.area;
+    if (lv.ask.perimeter) elTargetPerim.innerText = q.perimeter;
+
+    // Hedeflenmeyen ölçü altta soluk görünsün
+    boxUserArea.classList.toggle("dim", !lv.ask.area);
+    boxUserPerim.classList.toggle("dim", !lv.ask.perimeter);
+
+    [...elLevelPips.children].forEach((pip, i) => {
+        pip.className = i < levelIndex ? "done" : i === levelIndex ? "current" : "";
+    });
+
     setProgress(qIndex, COLOR_TIP);
+    shownArea = shownPerim = -1; // yeni hedefe göre sayıları ve renkleri yeniden hesapla
+    updateStats(0, 0);
+}
+
+let introTimer = null;
+function startLevel(i) {
+    levelIndex = i;
+    qIndex = 0;
+    questions = shuffle(level().pool()).slice(0, TASKS_PER_LEVEL);
+    resetTracking();
+    updateUI();
+
+    levelOverlay.querySelector(".level-kicker").innerText = `SEVİYE ${i + 1} / ${LEVELS.length}`;
+    levelOverlay.querySelector("h1").innerText = level().name;
+    levelOverlay.querySelector("p").innerText = level().hint;
+
+    inIntro = true;
+    levelOverlay.classList.remove("hidden");
+    requestAnimationFrame(() => levelOverlay.classList.add("visible"));
+    clearTimeout(introTimer);
+    introTimer = setTimeout(() => {
+        levelOverlay.classList.remove("visible");
+        setTimeout(() => levelOverlay.classList.add("hidden"), 300);
+        inIntro = false;
+        lastHandsSeen = performance.now();
+    }, LEVEL_INTRO_MS);
 }
 
 function triggerSuccess(shape) {
@@ -469,7 +587,17 @@ function triggerSuccess(shape) {
     playSuccessSound();
 
     frozenShape = shape;
-    successTitle.innerText = PRAISE_MESSAGES[Math.floor(Math.random() * PRAISE_MESSAGES.length)];
+    const lastTask = qIndex === questions.length - 1;
+    const lastLevel = levelIndex === LEVELS.length - 1;
+    if (lastTask && lastLevel) {
+        successTitle.innerText = "ŞAMPİYON!";
+        successSubtitle.innerText = "Bütün seviyeleri bitirdin!";
+        nextLabelEl.innerText = "Yeni oyun";
+    } else {
+        successTitle.innerText = PRAISE_MESSAGES[Math.floor(Math.random() * PRAISE_MESSAGES.length)];
+        successSubtitle.innerText = lastTask ? `Seviye ${levelIndex + 1} tamamlandı` : "Görev tamamlandı";
+        nextLabelEl.innerText = lastTask ? "Sonraki seviye" : "Sonraki görev";
+    }
 
     clearOverlay();
     const label = document.createElement("div");
@@ -491,12 +619,12 @@ function triggerSuccess(shape) {
         playTickSound();
         if (countdown <= 0) {
             clearInterval(successTimer);
-            nextLevel();
+            nextTask();
         }
     }, 1000);
 }
 
-function nextLevel() {
+function nextTask() {
     isSuccess = false;
     frozenShape = null;
     clearOverlay();
@@ -505,14 +633,12 @@ function nextLevel() {
     setTimeout(() => successOverlay.classList.add("hidden"), 300);
 
     qIndex++;
-    if (qIndex >= questions.length) {
-        shuffleQuestions();
-        qIndex = 0;
+    if (qIndex < questions.length) {
+        updateUI();
+    } else {
+        // Seviye bitti: sonrakine geç; son seviyeden sonra yeni oyun
+        startLevel(levelIndex + 1 < LEVELS.length ? levelIndex + 1 : START_LEVEL);
     }
-
-    updateUI(questions[qIndex]);
-    shownArea = shownPerim = -1; // yeni hedefe göre renkleri yeniden hesapla
-    updateStats(0, 0);
 }
 
 start();
