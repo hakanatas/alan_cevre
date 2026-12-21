@@ -1,9 +1,30 @@
+// MediaPipe Tasks Vision — JS ve WASM aynı sürüme sabitlendi (sürüm uyuşmazlığı hatalarını önler).
+// Sürümü değiştirirsen aşağıdaki iki adresi birlikte güncelle.
+import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0";
+const MP_WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm";
 
-// Import MediaPipe Tasks Vision from CDN
-import {
-    HandLandmarker,
-    FilesetResolver
-} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js";
+// --- CONFIGURATION ---
+const REF_WIDTH = 1280;            // PIXELS_PER_UNIT bu genişliğe göre ayarlandı
+const BASE_PIXELS_PER_UNIT = 60;   // farklı kamera çözünürlüklerinde oranlanır
+const HOLD_DURATION = 1000;        // ms: şekil bu süre sabit kalınca kontrol edilir
+const FAIL_FEEDBACK_MS = 2000;
+const SUCCESS_COUNTDOWN = 5;
+const SMOOTHING = 0.5;             // 0 = yumuşatma yok, 1'e yaklaştıkça daha yavaş/sakin
+const HYSTERESIS = 0.15;           // birim sınırında titremeyi önleyen ölü bölge
+const LOCAL_MODEL = "hand_landmarker.task"; // repodaki model: çevrimdışı çalışır, 7.8 MB indirme yok
+
+const QUESTIONS_SOURCE = [
+    { area: 15, perimeter: 16 }, { area: 12, perimeter: 14 },
+    { area: 16, perimeter: 16 }, { area: 8, perimeter: 12 },
+    { area: 20, perimeter: 18 }, { area: 9, perimeter: 12 },
+    { area: 10, perimeter: 14 }, { area: 6, perimeter: 10 },
+];
+
+const PRAISE_MESSAGES = ["HARİKA!", "MÜKEMMEL!", "DOĞRU YAPTIN!", "SÜPERSİN!", "TEBRİKLER!", "BRAVO!"];
+
+const COLOR_OK = "#32ff32";
+const COLOR_FAIL = "#ff3232";
+const COLOR_TIP = "#00d2ff";
 
 // --- AUDIO SYSTEM (Web Audio API) ---
 let audioCtx = null;
@@ -12,359 +33,343 @@ function initAudio() {
     if (!audioCtx) {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     }
+    // Tarayıcı kullanıcı etkileşimi olmadan başlatırsa "suspended" kalır
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+}
+
+function tone(freq, start, duration, { type = "sine", volume = 0.3 } = {}) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(volume, start);
+    gain.gain.linearRampToValueAtTime(0.01, start + duration);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(start);
+    osc.stop(start + duration + 0.05);
 }
 
 function playSuccessSound() {
     initAudio();
     const now = audioCtx.currentTime;
-
-    // Success melody: ascending notes
-    const notes = [523.25, 659.25, 783.99, 1046.50]; // C5, E5, G5, C6
-    notes.forEach((freq, i) => {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.frequency.value = freq;
-        osc.type = 'sine';
-        gain.gain.setValueAtTime(0.3, now + i * 0.1);
-        gain.gain.exponentialDecayTo && gain.gain.exponentialDecayTo(0.01, now + i * 0.1 + 0.3);
-        gain.gain.setValueAtTime(0.3, now + i * 0.1);
-        gain.gain.linearRampToValueAtTime(0.01, now + i * 0.1 + 0.25);
-        osc.start(now + i * 0.1);
-        osc.stop(now + i * 0.1 + 0.3);
-    });
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, now + i * 0.1, 0.25)); // C5 E5 G5 C6
 }
 
 function playFailSound() {
     initAudio();
-    const now = audioCtx.currentTime;
-
-    // Fail sound: low buzzer
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.frequency.value = 200;
-    osc.type = 'square';
-    gain.gain.setValueAtTime(0.2, now);
-    gain.gain.linearRampToValueAtTime(0.01, now + 0.4);
-    osc.start(now);
-    osc.stop(now + 0.4);
+    tone(200, audioCtx.currentTime, 0.4, { type: "square", volume: 0.2 });
 }
 
 function playTickSound() {
     initAudio();
-    const now = audioCtx.currentTime;
-
-    // Tick sound: short blip
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.frequency.value = 880;
-    osc.type = 'sine';
-    gain.gain.setValueAtTime(0.15, now);
-    gain.gain.linearRampToValueAtTime(0.01, now + 0.08);
-    osc.start(now);
-    osc.stop(now + 0.1);
+    tone(880, audioCtx.currentTime, 0.08, { volume: 0.15 });
 }
 
-// --- CONFIGURATION ---
-const PIXELS_PER_UNIT = 60;
-const QUESTIONS_SOURCE = [
-    { area: 15, perimeter: 16 }, { area: 12, perimeter: 14 },
-    { area: 16, perimeter: 16 }, { area: 8, perimeter: 12 },
-    { area: 20, perimeter: 18 }, { area: 9, perimeter: 12 },
-    { area: 10, perimeter: 14 }, { area: 6, perimeter: 10 },
-];
+// Otomatik başlatmada ses askıda kalırsa ilk dokunuş/tıklamada aç
+window.addEventListener("pointerdown", initAudio, { passive: true });
+window.addEventListener("keydown", initAudio);
+
+// --- DOM ---
+const $ = (id) => document.getElementById(id);
+const video = $("webcam");
+const canvasElement = $("output_canvas");
+const canvasCtx = canvasElement.getContext("2d");
+const viewport = $("viewport");
+const loadingScreen = $("loading-screen");
+const loadingText = $("loading-text");
+const loadingSubtext = $("loading-subtext");
+const loadingSpinner = $("loading-spinner");
+const handUiOverlay = $("hand-ui-overlay");
+const successOverlay = $("success-overlay");
+const successTitle = successOverlay.querySelector("h1");
+const timerValEl = $("timer-val");
+const elTargetArea = $("target-area");
+const elTargetPerim = $("target-perimeter");
+const elLevel = $("level-indicator");
+const elCurrentArea = $("current-area");
+const elCurrentPerim = $("current-perimeter");
+const boxUserArea = $("user-area-box");
+const boxUserPerim = $("user-perimeter-box");
+const progressLine = document.querySelector(".progress-line");
 
 // --- STATE ---
-let handLandmarker = undefined;
-let webcamRunning = false;
+let handLandmarker = null;
 let lastVideoTime = -1;
-let results = undefined;
+let results = null;
 let qIndex = 0;
 let questions = [];
 let isSuccess = false;
-let successTimer = null;
 let frozenShape = null;
+let pixelsPerUnit = BASE_PIXELS_PER_UNIT;
 
-// Hold Logic State
 let holdStartTime = null;
-const HOLD_DURATION = 1000; // 1 second (Faster)
+let verdictGiven = false;   // aynı şekil tutuldukça tekrar tekrar "YANLIŞ" verilmesin
 let prevUnitW = 0;
 let prevUnitH = 0;
-let failFeedbackTimer = null;
+let failUntil = 0;
+let smoothBox = null;       // {left, right, top, bottom} — titreşimi azaltmak için EMA
 
-// Random Praise Messages
-const PRAISE_MESSAGES = [
-    "HARİKA!",
-    "MÜKEMMEL!",
-    "DOĞRU YAPTIN!",
-    "SÜPERSİN!",
-    "TEBRİKLER!",
-    "BRAVO!"
-];
+let shownArea = -1;
+let shownPerim = -1;
 
-// DOM Elements
-const video = document.getElementById("webcam");
-const canvasElement = document.getElementById("output_canvas");
-const canvasCtx = canvasElement.getContext("2d");
-const loadingScreen = document.getElementById("loading-screen");
-const handUiOverlay = document.getElementById("hand-ui-overlay");
-const successOverlay = document.getElementById("success-overlay");
-const successTitle = successOverlay.querySelector("h1");
-const timerValEl = document.getElementById("timer-val");
-
-// UI Update Elements
-const elTargetArea = document.getElementById("target-area");
-const elTargetPerim = document.getElementById("target-perimeter");
-const elLevel = document.getElementById("level-indicator");
-const elCurrentArea = document.getElementById("current-area");
-const elCurrentPerim = document.getElementById("current-perimeter");
-const boxUserArea = document.getElementById("user-area-box");
-const boxUserPerim = document.getElementById("user-perimeter-box");
-const progressLine = document.querySelector(".progress-line");
-
+// --- HELPERS ---
 function shuffleQuestions() {
     questions = [...QUESTIONS_SOURCE];
-    // Fisher-Yates shuffle for true randomness
     for (let i = questions.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [questions[i], questions[j]] = [questions[j], questions[i]];
     }
 }
 
+function showError(title, detail) {
+    loadingScreen.classList.remove("hidden");
+    loadingScreen.style.opacity = 1;
+    loadingSpinner?.classList.add("hidden");
+    loadingText.innerText = title;
+    loadingSubtext.innerText = detail;
+}
+
+// Canvas piksel koordinatını viewport içindeki ekran koordinatına çevirir.
+// Canvas CSS ile ölçekleniyor ve aynalanıyor (scaleX(-1)); etiketler bu yüzden doğrudan
+// canvas koordinatıyla yerleştirilince yanlış yerde çıkıyordu.
+function toViewport(x, y) {
+    const c = canvasElement.getBoundingClientRect();
+    const v = viewport.getBoundingClientRect();
+    return {
+        x: c.left - v.left + (1 - x / canvasElement.width) * c.width,
+        y: c.top - v.top + (y / canvasElement.height) * c.height,
+    };
+}
+
+function placeLabel(el, x, y) {
+    const p = toViewport(x, y);
+    el.style.left = `${p.x}px`;
+    el.style.top = `${p.y}px`;
+}
+
+function clearOverlay() {
+    if (handUiOverlay.firstChild) handUiOverlay.replaceChildren();
+}
+
+// Yuvarlama + histerezis: sınırda (ör. 3.49 ↔ 3.51) her karede değişip tutmayı sıfırlamasın
+function toUnits(rawPx, prev) {
+    const v = rawPx / pixelsPerUnit;
+    if (prev > 0 && Math.abs(v - prev) < 0.5 + HYSTERESIS) return prev;
+    return Math.max(1, Math.round(v));
+}
+
 // --- INITIALIZATION ---
 async function createHandLandmarker() {
-    const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm"
-    );
-    handLandmarker = await HandLandmarker.createFromOptions(vision, {
-        baseOptions: {
-            modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`,
-            delegate: "GPU"
-        },
+    const vision = await FilesetResolver.forVisionTasks(MP_WASM);
+    const opts = (delegate) => ({
+        baseOptions: { modelAssetPath: LOCAL_MODEL, delegate },
         runningMode: "VIDEO",
-        numHands: 2
+        numHands: 2,
     });
-
-    // Model loaded - auto-start the game (for Raspberry Pi kiosk mode)
-    const loadingText = document.getElementById("loading-text");
-    const loadingSubtext = document.getElementById("loading-subtext");
-
-    loadingText.innerText = "Başlatılıyor...";
-    loadingSubtext.innerText = "Kamera açılıyor";
-
-    // Auto-start without button click
-    initAudio();
-
-    loadingScreen.style.opacity = 0;
-    setTimeout(() => {
-        loadingScreen.classList.add("hidden");
-        enableCam();
-    }, 500);
+    try {
+        handLandmarker = await HandLandmarker.createFromOptions(vision, opts("GPU"));
+    } catch (err) {
+        // Raspberry Pi gibi cihazlarda GPU delegesi başarısız olabilir
+        console.warn("GPU delegesi açılamadı, CPU'ya geçiliyor:", err);
+        handLandmarker = await HandLandmarker.createFromOptions(vision, opts("CPU"));
+    }
 }
 
-function hasGetUserMedia() {
-    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+async function enableCam() {
+    if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Bu tarayıcı kamera erişimini desteklemiyor.");
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+    });
+    video.srcObject = stream;
+    await new Promise((resolve) => video.addEventListener("loadeddata", resolve, { once: true }));
+
+    // Canvas boyutu bir kez ayarlanır (eskiden her karede ayarlanıyor, tampon her karede yeniden oluşuyordu)
+    canvasElement.width = video.videoWidth;
+    canvasElement.height = video.videoHeight;
+    pixelsPerUnit = BASE_PIXELS_PER_UNIT * (video.videoWidth / REF_WIDTH);
 }
 
-function enableCam() {
-    if (!handLandmarker) {
-        console.log("Wait! handLandmarker not loaded yet.");
+async function start() {
+    try {
+        await createHandLandmarker();
+    } catch (err) {
+        console.error(err);
+        showError("Yapay zekâ modeli yüklenemedi", "İnternet bağlantısını kontrol edip sayfayı yenileyin.");
         return;
     }
 
-    if (hasGetUserMedia()) {
-        const constraints = {
-            video: {
-                width: 1280,
-                height: 720
-            }
-        };
+    loadingText.innerText = "Başlatılıyor...";
+    loadingSubtext.innerText = "Kamera açılıyor";
+    initAudio();
 
-        navigator.mediaDevices.getUserMedia(constraints).then((stream) => {
-            video.srcObject = stream;
-            video.addEventListener("loadeddata", predictWebcam);
-            webcamRunning = true;
-            shuffleQuestions();
-            updateUI(questions[0]);
-        });
-    } else {
-        console.warn("getUserMedia() is not supported by your browser");
+    try {
+        await enableCam();
+    } catch (err) {
+        console.error(err);
+        const denied = err?.name === "NotAllowedError";
+        showError(
+            denied ? "Kamera izni verilmedi" : "Kamera açılamadı",
+            denied ? "Tarayıcıdan kamera iznini verip sayfayı yenileyin." : "Kameranın takılı olduğundan emin olun."
+        );
+        return;
     }
+
+    shuffleQuestions();
+    updateUI(questions[0]);
+
+    loadingScreen.style.opacity = 0;
+    setTimeout(() => loadingScreen.classList.add("hidden"), 500);
+
+    requestAnimationFrame(predictWebcam);
 }
 
 // --- GAME LOOP ---
-async function predictWebcam() {
-    canvasElement.style.width = video.videoWidth;
-    canvasElement.style.height = video.videoHeight;
-    canvasElement.width = video.videoWidth;
-    canvasElement.height = video.videoHeight;
-
-    let startTimeMs = performance.now();
-    if (lastVideoTime !== video.currentTime) {
+function predictWebcam(now) {
+    // Yalnızca yeni kare geldiyse modeli çalıştır
+    if (video.currentTime !== lastVideoTime) {
         lastVideoTime = video.currentTime;
-        results = handLandmarker.detectForVideo(video, startTimeMs);
+        results = handLandmarker.detectForVideo(video, now);
     }
 
-    canvasCtx.save();
     canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
 
-    if (isSuccess && frozenShape) {
-        drawShape(frozenShape.left, frozenShape.top, frozenShape.right, frozenShape.bottom, frozenShape.unitW, frozenShape.unitH, frozenShape.snappedRight, frozenShape.snappedBottom, true, false);
-    } else if (results.landmarks && !isSuccess) {
-        processGameLogic(results.landmarks);
-    } else if (failFeedbackTimer && !isSuccess) {
-        // Option: Show fail state briefly even if hands lost? Maybe not needed.
+    if (isSuccess) {
+        if (frozenShape) drawShape(frozenShape, true, false);
+    } else if (results?.landmarks) {
+        processGameLogic(results.landmarks, now);
     }
 
-    canvasCtx.restore();
-
-    if (webcamRunning) {
-        window.requestAnimationFrame(predictWebcam);
-    }
+    requestAnimationFrame(predictWebcam);
 }
 
-function processGameLogic(landmarks) {
-    handUiOverlay.innerHTML = '';
+function resetTracking() {
+    holdStartTime = null;
+    verdictGiven = false;
+    prevUnitW = 0;
+    prevUnitH = 0;
+    smoothBox = null;
+}
+
+function processGameLogic(landmarks, now) {
     const w = canvasElement.width;
     const h = canvasElement.height;
 
-    // Draw fingers
+    canvasCtx.fillStyle = COLOR_TIP;
     for (const hand of landmarks) {
-        const idxTip = hand[8];
-        const cx = idxTip.x * w;
-        const cy = idxTip.y * h;
+        const tip = hand[8];
         canvasCtx.beginPath();
-        canvasCtx.arc(cx, cy, 8, 0, 2 * Math.PI);
-        canvasCtx.fillStyle = "#00d2ff";
+        canvasCtx.arc(tip.x * w, tip.y * h, 8, 0, 2 * Math.PI);
         canvasCtx.fill();
     }
 
-    if (landmarks.length === 2) {
-        const hand1 = landmarks[0][8];
-        const hand2 = landmarks[1][8];
-
-        // Calculate Bounding Box
-        let left = Math.min(hand1.x * w, hand2.x * w);
-        let right = Math.max(hand1.x * w, hand2.x * w);
-        let top = Math.min(hand1.y * h, hand2.y * h);
-        let bottom = Math.max(hand1.y * h, hand2.y * h);
-
-        let rawW = right - left;
-        let rawH = bottom - top;
-
-        let unitW = Math.max(1, Math.round(rawW / PIXELS_PER_UNIT));
-        let unitH = Math.max(1, Math.round(rawH / PIXELS_PER_UNIT));
-
-        let currentArea = unitW * unitH;
-        let currentPerim = 2 * (unitW + unitH);
-
-        let snappedRight = left + unitW * PIXELS_PER_UNIT;
-        let snappedBottom = top + unitH * PIXELS_PER_UNIT;
-
-        let isFailEffect = (failFeedbackTimer !== null);
-
-        // Draw Live Shape
-        drawShape(left, top, right, bottom, unitW, unitH, snappedRight, snappedBottom, false, isFailEffect);
-
-        updateStats(currentArea, currentPerim);
-
-        // --- STABILITY CHECK LOGIC ---
-        // If dimensions match previous frame
-        if (unitW === prevUnitW && unitH === prevUnitH) {
-            if (!holdStartTime) {
-                holdStartTime = Date.now();
-                failFeedbackTimer = null; // Reset any fail effect
-            }
-
-            let elapsed = Date.now() - holdStartTime;
-            let progress = Math.min(elapsed / HOLD_DURATION, 1.0);
-
-            // Draw Progress Indicator (Circle filling up)
-            // Center of the shape
-            drawHoldProgress(left + (snappedRight - left) / 2, top - 40, progress);
-
-            if (progress >= 1.0) {
-                // Held long enough, check correctness
-                let target = questions[qIndex];
-                if (currentArea === target.area && currentPerim === target.perimeter) {
-                    triggerSuccess(unitW, unitH, left, top, snappedRight, snappedBottom, right, bottom);
-                } else {
-                    triggerFail(left, top, snappedRight - left, snappedBottom - top); // Visual feedback for wrong answer
-                }
-                holdStartTime = null; // Reset hold
-            }
-
-        } else {
-            // Movement detected (dimensions changed)
-            holdStartTime = null;
-            failFeedbackTimer = null; // Clear fail feedback if moving
-        }
-
-        // Update History
-        prevUnitW = unitW;
-        prevUnitH = unitH;
-
-    } else {
+    if (landmarks.length !== 2) {
+        clearOverlay();
         updateStats(0, 0);
+        resetTracking();
+        return;
+    }
+
+    const a = landmarks[0][8];
+    const b = landmarks[1][8];
+    const raw = {
+        left: Math.min(a.x, b.x) * w,
+        right: Math.max(a.x, b.x) * w,
+        top: Math.min(a.y, b.y) * h,
+        bottom: Math.max(a.y, b.y) * h,
+    };
+
+    // Kenarlar üzerinde üstel yumuşatma (el sırası karede değişse de min/max sayesinde tutarlı)
+    if (!smoothBox) {
+        smoothBox = raw;
+    } else {
+        for (const k in raw) smoothBox[k] = smoothBox[k] * SMOOTHING + raw[k] * (1 - SMOOTHING);
+    }
+    const { left, top, right, bottom } = smoothBox;
+
+    const unitW = toUnits(right - left, prevUnitW);
+    const unitH = toUnits(bottom - top, prevUnitH);
+    const area = unitW * unitH;
+    const perim = 2 * (unitW + unitH);
+
+    const shape = {
+        left, top, unitW, unitH,
+        snappedRight: left + unitW * pixelsPerUnit,
+        snappedBottom: top + unitH * pixelsPerUnit,
+    };
+
+    const changed = unitW !== prevUnitW || unitH !== prevUnitH;
+    prevUnitW = unitW;
+    prevUnitH = unitH;
+
+    if (changed) {
         holdStartTime = null;
-        prevUnitW = 0;
-        prevUnitH = 0;
+        verdictGiven = false;
+        failUntil = 0;
+    }
+
+    drawShape(shape, false, now < failUntil);
+    updateStats(area, perim);
+
+    if (verdictGiven) return; // karar verildi; kullanıcı şekli değiştirene kadar bekle
+
+    if (holdStartTime === null) holdStartTime = now;
+    const progress = Math.min((now - holdStartTime) / HOLD_DURATION, 1);
+    drawHoldProgress(left + (shape.snappedRight - left) / 2, top - 40, progress);
+
+    if (progress < 1) return;
+
+    verdictGiven = true;
+    holdStartTime = null;
+    const target = questions[qIndex];
+    if (area === target.area && perim === target.perimeter) {
+        triggerSuccess(shape);
+    } else {
+        triggerFail(shape, now);
     }
 }
 
-function triggerFail(x, y, w, h) {
-    // Play fail sound
+let failLabelTimer = null;
+function triggerFail(shape, now) {
     playFailSound();
+    failUntil = now + FAIL_FEEDBACK_MS;
 
-    // Set a timer to show red effect
-    failFeedbackTimer = Date.now();
-
-    // Add Shake Effect to body
+    // Animasyonu yeniden tetikle
+    document.body.classList.remove("shake-effect");
+    void document.body.offsetWidth;
     document.body.classList.add("shake-effect");
 
-    // Show "YANLIŞ" Label
-    const viewport = document.getElementById("viewport"); // Use viewport which isn't cleared
+    viewport.querySelector(".fail-label")?.remove();
     const label = document.createElement("div");
     label.className = "fail-label";
     label.innerText = "YANLIŞ";
-    label.style.left = (x + w / 2) + "px";
-    label.style.top = (y + h / 2) + "px";
+    placeLabel(label, (shape.left + shape.snappedRight) / 2, (shape.top + shape.snappedBottom) / 2);
     viewport.appendChild(label);
 
-    // Auto clear after 2000ms
-    setTimeout(() => {
-        failFeedbackTimer = null;
+    clearTimeout(failLabelTimer);
+    failLabelTimer = setTimeout(() => {
         document.body.classList.remove("shake-effect");
-        if (label.parentNode) label.parentNode.removeChild(label);
-    }, 2000);
+        label.remove();
+    }, FAIL_FEEDBACK_MS);
 }
 
 function drawHoldProgress(cx, cy, progress) {
     const radius = 20;
+    canvasCtx.lineWidth = 4;
 
-    // Background Circle
     canvasCtx.beginPath();
     canvasCtx.arc(cx, cy, radius, 0, 2 * Math.PI);
     canvasCtx.strokeStyle = "rgba(255, 255, 255, 0.3)";
-    canvasCtx.lineWidth = 4;
     canvasCtx.stroke();
 
-    // Progress Arc
     const startAngle = -Math.PI / 2;
-    const endAngle = startAngle + (2 * Math.PI * progress);
-
     canvasCtx.beginPath();
-    canvasCtx.arc(cx, cy, radius, startAngle, endAngle);
-    canvasCtx.strokeStyle = "#ffffff"; // Neutral white for holding
-    canvasCtx.lineWidth = 4;
+    canvasCtx.arc(cx, cy, radius, startAngle, startAngle + 2 * Math.PI * progress);
+    canvasCtx.strokeStyle = "#ffffff";
     canvasCtx.stroke();
 
-    // Text
     canvasCtx.fillStyle = "#fff";
     canvasCtx.font = "bold 10px sans-serif";
     canvasCtx.textAlign = "center";
@@ -372,112 +377,89 @@ function drawHoldProgress(cx, cy, progress) {
     canvasCtx.fillText("TUT", cx, cy);
 }
 
-function drawShape(left, top, right, bottom, unitW, unitH, snappedRight, snappedBottom, isFrozen, isFail) {
-    // Colors
-    let mainColor = "#32ff32"; // Green (Default/Success)
+function drawShape({ left, top, unitW, unitH, snappedRight, snappedBottom }, isFrozen, isFail) {
+    const mainColor = isFail ? COLOR_FAIL : COLOR_OK;
 
-    if (isFail) {
-        mainColor = "#ff3232"; // Red
-    } else if (!isFrozen) {
-        // While holding/neutral, maybe use Blue or Green? Keeping matched logic
-        // But if universal hold, user doesn't know yet.
-        // Let's keep it Green for "Valid Shape" look, or Blue.
-        mainColor = "#32ff32";
-    }
-
-    // B. Grid Lines (White)
+    // Birim kareler
     canvasCtx.beginPath();
     canvasCtx.strokeStyle = "rgba(255, 255, 255, 0.8)";
     canvasCtx.lineWidth = 2;
-
     for (let i = 0; i <= unitW; i++) {
-        let gx = left + i * PIXELS_PER_UNIT;
+        const gx = left + i * pixelsPerUnit;
         canvasCtx.moveTo(gx, top);
         canvasCtx.lineTo(gx, snappedBottom);
     }
     for (let i = 0; i <= unitH; i++) {
-        let gy = top + i * PIXELS_PER_UNIT;
+        const gy = top + i * pixelsPerUnit;
         canvasCtx.moveTo(left, gy);
         canvasCtx.lineTo(snappedRight, gy);
     }
     canvasCtx.stroke();
 
-    // C. Main Box
-    canvasCtx.save(); // Save check for shadow
-
+    // Dış çerçeve
+    canvasCtx.save();
+    canvasCtx.lineWidth = isFrozen ? 8 : 4;
     if (isFrozen) {
-        canvasCtx.lineWidth = 8; // Thicker line for success
         canvasCtx.shadowColor = mainColor;
-        canvasCtx.shadowBlur = 20; // Glow effect
-    } else {
-        canvasCtx.lineWidth = 4;
-        canvasCtx.shadowBlur = 0;
+        canvasCtx.shadowBlur = 20;
     }
-
     canvasCtx.strokeStyle = mainColor;
     canvasCtx.strokeRect(left, top, snappedRight - left, snappedBottom - top);
-
-    canvasCtx.restore(); // Restore to avoid affecting other draws
+    canvasCtx.restore();
 }
 
-// ... existing updateStats ...
+// Sadece değer değişince DOM'a yaz (her karede yazmak gereksiz stil/yerleşim hesabı tetikliyordu)
 function updateStats(area, perim) {
+    if (area === shownArea && perim === shownPerim) return;
+    shownArea = area;
+    shownPerim = perim;
+
     elCurrentArea.innerText = area;
     elCurrentPerim.innerText = perim;
 
     const target = questions[qIndex];
-    if (area === target.area) boxUserArea.classList.add("active-match");
-    else boxUserArea.classList.remove("active-match");
-
-    if (perim === target.perimeter) boxUserPerim.classList.add("active-match");
-    else boxUserPerim.classList.remove("active-match");
+    boxUserArea.classList.toggle("active-match", area === target.area);
+    boxUserPerim.classList.toggle("active-match", perim === target.perimeter);
 }
-// ... existing updateUI ...
+
+function setProgress(done, color) {
+    progressLine.style.width = `${(done / questions.length) * 100}%`;
+    progressLine.style.backgroundColor = color;
+}
+
 function updateUI(q) {
     elLevel.innerText = `GÖREV ${qIndex + 1} / ${questions.length}`;
     elTargetArea.innerText = q.area;
     elTargetPerim.innerText = q.perimeter;
-
-    progressLine.style.width = `${((qIndex) / questions.length) * 100}%`;
-    progressLine.style.backgroundColor = (isSuccess) ? "#32ff32" : "#00d2ff";
+    setProgress(qIndex, COLOR_TIP);
 }
 
-function triggerSuccess(unitW, unitH, left, top, snappedRight, snappedBottom, right, bottom) {
+function triggerSuccess(shape) {
     if (isSuccess) return;
     isSuccess = true;
-
-    // Play success melody
     playSuccessSound();
 
-    frozenShape = {
-        left, top, right, bottom, unitW, unitH, snappedRight, snappedBottom
-    };
+    frozenShape = shape;
+    successTitle.innerText = PRAISE_MESSAGES[Math.floor(Math.random() * PRAISE_MESSAGES.length)];
 
-    const randomMsg = PRAISE_MESSAGES[Math.floor(Math.random() * PRAISE_MESSAGES.length)];
-    if (successTitle) successTitle.innerText = randomMsg;
-
+    clearOverlay();
     const label = document.createElement("div");
     label.className = "dimension-label";
-    label.innerText = `${unitW} x ${unitH}`;
-    label.style.left = (left + (snappedRight - left) / 2) + "px";
-    label.style.top = (top + (snappedBottom - top) / 2) + "px";
+    label.innerText = `${shape.unitW} x ${shape.unitH}`;
+    placeLabel(label, (shape.left + shape.snappedRight) / 2, (shape.top + shape.snappedBottom) / 2);
     handUiOverlay.appendChild(label);
 
     successOverlay.classList.remove("hidden");
-    requestAnimationFrame(() => {
-        successOverlay.classList.add("visible");
-    });
+    requestAnimationFrame(() => successOverlay.classList.add("visible"));
 
-    progressLine.style.width = `${((qIndex + 1) / questions.length) * 100}%`;
-    progressLine.style.backgroundColor = "#32ff32";
+    setProgress(qIndex + 1, COLOR_OK);
 
-    let countdown = 5;
+    let countdown = SUCCESS_COUNTDOWN;
     timerValEl.innerText = countdown;
-
-    successTimer = setInterval(() => {
+    const successTimer = setInterval(() => {
         countdown--;
         timerValEl.innerText = countdown;
-        playTickSound(); // Play tick on countdown
+        playTickSound();
         if (countdown <= 0) {
             clearInterval(successTimer);
             nextLevel();
@@ -488,12 +470,10 @@ function triggerSuccess(unitW, unitH, left, top, snappedRight, snappedBottom, ri
 function nextLevel() {
     isSuccess = false;
     frozenShape = null;
+    clearOverlay();
+    resetTracking();
     successOverlay.classList.remove("visible");
-    setTimeout(() => {
-        successOverlay.classList.add("hidden");
-    }, 300);
-
-    progressLine.style.backgroundColor = "#00d2ff";
+    setTimeout(() => successOverlay.classList.add("hidden"), 300);
 
     qIndex++;
     if (qIndex >= questions.length) {
@@ -502,8 +482,8 @@ function nextLevel() {
     }
 
     updateUI(questions[qIndex]);
+    shownArea = shownPerim = -1; // yeni hedefe göre renkleri yeniden hesapla
     updateStats(0, 0);
 }
 
-// Start
-createHandLandmarker();
+start();

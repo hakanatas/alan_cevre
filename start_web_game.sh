@@ -20,8 +20,11 @@ done
 echo "Port $PORT uzerinden sunucu baslatiliyor..."
 
 # Sunucuyu baslat
-python3 -m http.server $PORT &
+python3 -m http.server $PORT --bind 127.0.0.1 &
 SERVER_PID=$!
+
+# Tarayici kapaninca / CTRL+C ile sunucuyu da kapat
+trap 'kill $SERVER_PID 2>/dev/null' EXIT
 
 # Bekle
 sleep 2
@@ -30,8 +33,13 @@ sleep 2
 if [[ "$OSTYPE" == "linux-gnu"* ]]; then
     # Linux (Raspberry Pi)
     echo "Linux tespit edildi, Chromium baslatiliyor..."
-    chromium-browser --app=http://localhost:$PORT \
-        --unsafely-treat-insecure-origin-as-secure=http://localhost:$PORT \
+    # Yeni Raspberry Pi OS (Bookworm) surumlerinde komutun adi "chromium"
+    if command -v chromium-browser >/dev/null 2>&1; then
+        CHROMIUM=chromium-browser
+    else
+        CHROMIUM=chromium
+    fi
+    "$CHROMIUM" --app=http://localhost:$PORT \
         --autoplay-policy=no-user-gesture-required \
         --check-for-update-interval=31536000
 elif [[ "$OSTYPE" == "darwin"* ]]; then
