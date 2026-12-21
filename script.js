@@ -1,7 +1,15 @@
-// MediaPipe Tasks Vision — JS ve WASM aynı sürüme sabitlendi (sürüm uyuşmazlığı hatalarını önler).
-// Sürümü değiştirirsen aşağıdaki iki adresi birlikte güncelle.
-import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0";
-const MP_WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm";
+// MediaPipe Tasks Vision kaynakları: önce yerel kopya (cevrimdisi_hazirla.py ile indirilir,
+// internetsiz çalışır), yoksa CDN. JS ve WASM aynı sürümde olmalı; sürümü değiştirirsen
+// cevrimdisi_hazirla.py içindeki MP_VERSION'ı da güncelle.
+const MP_VERSION = "0.10.0";
+const MP_SOURCES = [
+    { name: "yerel", bundle: "./vendor/mediapipe/vision_bundle.js", wasm: "./vendor/mediapipe/wasm" },
+    {
+        name: "CDN",
+        bundle: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`,
+        wasm: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/wasm`,
+    },
+];
 
 // --- CONFIGURATION ---
 const REF_WIDTH = 1280;            // PIXELS_PER_UNIT bu genişliğe göre ayarlandı
@@ -64,6 +72,9 @@ function playTickSound() {
     initAudio();
     tone(880, audioCtx.currentTime, 0.08, { volume: 0.15 });
 }
+
+// Kiosk modunda (start_web_game.sh ?kiosk=1 ile açar) fare imlecini gizle
+if (new URLSearchParams(location.search).has("kiosk")) document.body.classList.add("kiosk");
 
 // Otomatik başlatmada ses askıda kalırsa ilk dokunuş/tıklamada aç
 window.addEventListener("pointerdown", initAudio, { passive: true });
@@ -159,8 +170,23 @@ function toUnits(rawPx, prev) {
 }
 
 // --- INITIALIZATION ---
+async function loadMediaPipe() {
+    for (const src of MP_SOURCES) {
+        try {
+            const mod = await import(src.bundle);
+            console.info(`MediaPipe kaynağı: ${src.name}`);
+            return { ...src, mod };
+        } catch (err) {
+            console.warn(`MediaPipe ${src.name} kaynaktan yüklenemedi:`, err);
+        }
+    }
+    throw new Error("MediaPipe hiçbir kaynaktan yüklenemedi");
+}
+
 async function createHandLandmarker() {
-    const vision = await FilesetResolver.forVisionTasks(MP_WASM);
+    const src = await loadMediaPipe();
+    const { HandLandmarker, FilesetResolver } = src.mod;
+    const vision = await FilesetResolver.forVisionTasks(src.wasm);
     const opts = (delegate) => ({
         baseOptions: { modelAssetPath: LOCAL_MODEL, delegate },
         runningMode: "VIDEO",
@@ -197,7 +223,10 @@ async function start() {
         await createHandLandmarker();
     } catch (err) {
         console.error(err);
-        showError("Yapay zekâ modeli yüklenemedi", "İnternet bağlantısını kontrol edip sayfayı yenileyin.");
+        showError(
+            "Yapay zekâ modeli yüklenemedi",
+            "İnternet yoksa bir kez internetliyken 'python3 cevrimdisi_hazirla.py' çalıştırın."
+        );
         return;
     }
 

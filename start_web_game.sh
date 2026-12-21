@@ -1,59 +1,79 @@
 #!/bin/bash
+# Sihirli Matematik oyununu başlatır.
+#   ./start_web_game.sh            Linux/Raspberry Pi'de tam ekran kiosk modu
+#   ./start_web_game.sh --pencere  Kiosk yerine normal pencere (deneme için)
+# Kiosk modundan çıkmak için: Alt+F4
 
-# Scriptin bulundugu klasoru al (.sh dosyasi ile ayni yer)
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-
-# Proje klasorune git
 cd "$SCRIPT_DIR" || { echo "Proje klasoru bulunamadi!"; exit 1; }
+
+KIOSK=1
+[[ "$1" == "--pencere" ]] && KIOSK=0
 
 echo "--- SIHIRLI MATEMATIK OYUNU BASLATILIYOR ---"
 
-# Bos bir port bul (8000'den baslayip kontrol et)
+if [[ ! -f vendor/mediapipe/vision_bundle.js ]]; then
+    echo "UYARI: Cevrimdisi dosyalar yok, internet gerekecek."
+    echo "       Internetsiz calismasi icin bir kez: python3 cevrimdisi_hazirla.py"
+fi
+
+# Bos port bul (lsof yoksa 8000 kullanilir)
 PORT=8000
-# lsof komutu portun dolu olup olmadigini kontrol eder
-# Eger port doluysa (lsof 0 donerse), port numarasini artir
-while lsof -i :$PORT >/dev/null 2>&1; do
+while command -v lsof >/dev/null 2>&1 && lsof -i :$PORT >/dev/null 2>&1; do
     echo "Port $PORT dolu, bir sonraki deneniyor..."
     ((PORT++))
 done
 
-echo "Port $PORT uzerinden sunucu baslatiliyor..."
-
-# Sunucuyu baslat
-python3 -m http.server $PORT --bind 127.0.0.1 &
+python3 sunucu.py $PORT &
 SERVER_PID=$!
-
-# Tarayici kapaninca / CTRL+C ile sunucuyu da kapat
 trap 'kill $SERVER_PID 2>/dev/null' EXIT
 
-# Bekle
-sleep 2
+# Sunucu hazir olana kadar bekle (en fazla ~5 sn)
+for _ in $(seq 1 25); do
+    python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:$PORT/', timeout=1)" 2>/dev/null && break
+    sleep 0.2
+done
 
-# Tarayiciyi ac
+URL="http://localhost:$PORT/"
+
 if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-    # Linux (Raspberry Pi)
     echo "Linux tespit edildi, Chromium baslatiliyor..."
-    # Yeni Raspberry Pi OS (Bookworm) surumlerinde komutun adi "chromium"
+
     if command -v chromium-browser >/dev/null 2>&1; then
         CHROMIUM=chromium-browser
     else
         CHROMIUM=chromium
     fi
-    "$CHROMIUM" --app=http://localhost:$PORT \
-        --autoplay-policy=no-user-gesture-required \
+
+    FLAGS=(
+        --autoplay-policy=no-user-gesture-required
         --check-for-update-interval=31536000
+        --noerrdialogs
+        --disable-infobars
+        --disable-session-crashed-bubble
+        --disable-translate
+        --no-first-run
+        --password-store=basic
+    )
+
+    if [[ $KIOSK -eq 1 ]]; then
+        # Ekran koruyucu / ekran kararmasini kapat (X11; Wayland'de komut yoksa sessizce gecer)
+        if command -v xset >/dev/null 2>&1; then
+            xset s off -dpms s noblank 2>/dev/null
+        fi
+        # Kamera izni sorusunu otomatik onayla: kiosk'ta dokunacak kimse yok.
+        # Not: bu bayrak bu tarayici oturumundaki TUM izin sorularini onaylar; bu yuzden
+        # yalnizca kiosk modunda ve yalnizca yerel oyun adresiyle kullaniliyor.
+        FLAGS+=(--kiosk --incognito --use-fake-ui-for-media-stream "${URL}?kiosk=1")
+    else
+        FLAGS+=(--app="$URL")
+    fi
+
+    "$CHROMIUM" "${FLAGS[@]}"
 elif [[ "$OSTYPE" == "darwin"* ]]; then
-    # Mac OSX
-    open "http://localhost:$PORT"
+    open "$URL"
+    wait $SERVER_PID
 else
-    # Diger isletim sistemleri
-    xdg-open "http://localhost:$PORT"
+    xdg-open "$URL"
+    wait $SERVER_PID
 fi
-
-echo ""
-echo "Oyun tarayicinizi acti! (Adres: http://localhost:$PORT)"
-echo "Oyunu kapatmak icin bu pencereyi kapatin veya CTRL+C tuslarina basin."
-echo ""
-
-# Kapanmasini bekle
-wait $SERVER_PID

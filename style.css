@@ -394,6 +394,12 @@ body {
     font-weight: 500;
 }
 
+/* Kiosk modu: fare imleci görünmesin */
+body.kiosk,
+body.kiosk * {
+    cursor: none !important;
+}
+
 /* HELPER CLASSES */
 .hidden {
     display: none !important;

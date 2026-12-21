@@ -5,9 +5,11 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sihirli Matematik - Dikdörtgen Oyunu</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
+    <!-- Yazı tipi: önce yerel kopya (cevrimdisi_hazirla.py), yoksa Google Fonts.
+         Google bağlantısı sayfayı bekletmesin diye engellemeden (media=print hilesiyle) yükleniyor. -->
+    <link rel="stylesheet" href="vendor/fonts/outfit.css">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800&display=swap"
+        media="print" onload="this.media='all'">
     <link rel="stylesheet" href="style.css">
 </head>
 
@@ -93,7 +95,7 @@
         </div>
     </div>
 
-    <!-- MediaPipe, script.js içinden ES modülü olarak yükleniyor (ayrıca klasik script olarak yüklemeye gerek yok) -->
+    <!-- MediaPipe, script.js içinden yükleniyor (yerel kopya varsa o, yoksa CDN) -->
     <script type="module" src="script.js" onerror="document.getElementById('loading-text').innerText='Oyun dosyaları yüklenemedi'"></script>
 </body>
 
