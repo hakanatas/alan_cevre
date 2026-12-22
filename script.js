@@ -127,6 +127,8 @@ window.addEventListener("keydown", initAudio);
 // --- DOM ---
 const $ = (id) => document.getElementById(id);
 const video = $("webcam");
+const piCanvas = $("pi_camera");
+const piCtx = piCanvas.getContext("2d", { alpha: false });
 const canvasElement = $("output_canvas");
 const canvasCtx = canvasElement.getContext("2d");
 const viewport = $("viewport");
@@ -158,7 +160,8 @@ const progressLine = document.querySelector(".progress-line");
 
 // --- STATE ---
 let handLandmarker = null;
-let lastVideoTime = -1;
+let lastFrameId = -1;
+let piFrame = 0;            // Pi kamera modülü kullanılıyorsa son karenin numarası, yoksa 0
 let results = null;
 let levelIndex = 0;
 let qIndex = 0;
@@ -315,7 +318,73 @@ async function openWorkingCamera() {
     throw firstError;
 }
 
+// --- Raspberry Pi kamera modülü (sunucu.py → rpicam-vid) ---
+async function fetchPiFrame() {
+    const res = await fetch(`/kamera/kare?sonra=${piFrame}`);
+    if (!res.ok) throw new Error(await res.text());
+    const bitmap = await createImageBitmap(await res.blob());
+    if (piCanvas.width !== bitmap.width || piCanvas.height !== bitmap.height) {
+        piCanvas.width = bitmap.width;
+        piCanvas.height = bitmap.height;
+    }
+    piCtx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    piFrame = Number(res.headers.get("X-Kare"));
+}
+
+// Kareleri birer birer ister; her istek o anki en yeni kareyi getirir, bu yüzden gecikme birikmez
+async function runPiCamera() {
+    let failures = 0;
+    for (;;) {
+        try {
+            await fetchPiFrame();
+            failures = 0;
+        } catch (err) {
+            console.warn("Pi kamerasından kare alınamadı:", err);
+            if (++failures >= 10) return location.reload(); // kiosk'ta kendi kendine toparlansın
+            await new Promise((r) => setTimeout(r, 1000));
+        }
+    }
+}
+
+// Kamera modülü varsa açar. Yoksa (Mac, USB kamera, GitHub Pages) false döner.
+async function openPiCamera() {
+    const info = await fetch("/kamera/bilgi").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (!info?.pi) return false;
+    loadingSubtext.innerText = "Raspberry Pi kamerası açılıyor";
+    await fetchPiFrame();
+    piCanvas.classList.remove("hidden");
+    video.classList.add("hidden");
+    runPiCamera();
+    return true;
+}
+
+function setupCanvas(width, height) {
+    // Canvas boyutu bir kez ayarlanır (her karede ayarlamak tamponu yeniden oluşturur)
+    canvasElement.width = width;
+    canvasElement.height = height;
+    pixelsPerUnit = BASE_PIXELS_PER_UNIT * (width / REF_WIDTH);
+}
+
 async function enableCam() {
+    let piError = null;
+    try {
+        if (await openPiCamera()) return setupCanvas(piCanvas.width, piCanvas.height);
+    } catch (err) {
+        console.warn("Pi kamerası açılamadı, tarayıcı kamerası deneniyor:", err);
+        piError = err;
+    }
+    try {
+        await enableBrowserCam();
+    } catch (err) {
+        if (!piError) throw err;
+        piError.name = "PiCameraError"; // asıl neden bu; tarayıcının hatası yanıltıcı olur
+        throw piError;
+    }
+    setupCanvas(video.videoWidth, video.videoHeight);
+}
+
+async function enableBrowserCam() {
     if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("Bu tarayıcı kamera erişimini desteklemiyor.");
     }
@@ -334,11 +403,6 @@ async function enableCam() {
     } finally {
         clearTimeout(slowTimer);
     }
-
-    // Canvas boyutu bir kez ayarlanır (eskiden her karede ayarlanıyor, tampon her karede yeniden oluşuyordu)
-    canvasElement.width = video.videoWidth;
-    canvasElement.height = video.videoHeight;
-    pixelsPerUnit = BASE_PIXELS_PER_UNIT * (video.videoWidth / REF_WIDTH);
 }
 
 async function start() {
@@ -363,6 +427,7 @@ async function start() {
         console.error(err);
         const messages = {
             NotAllowedError: ["Kamera izni verilmedi", "Tarayıcıdan kamera iznini verip sayfayı yenileyin."],
+            PiCameraError: ["Raspberry Pi kamerası açılamadı", err.message],
             NoFramesError: ["Kameradan görüntü gelmiyor", `Seçilen kamera: ${err.message}`],
         };
         const [title, detail] = messages[err?.name] ||
@@ -382,9 +447,10 @@ async function start() {
 // --- GAME LOOP ---
 function predictWebcam(now) {
     // Yalnızca yeni kare geldiyse modeli çalıştır
-    if (video.currentTime !== lastVideoTime) {
-        lastVideoTime = video.currentTime;
-        results = handLandmarker.detectForVideo(video, now);
+    const frameId = piFrame || video.currentTime;
+    if (frameId !== lastFrameId) {
+        lastFrameId = frameId;
+        results = handLandmarker.detectForVideo(piFrame ? piCanvas : video, now);
     }
 
     canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);

@@ -51,18 +51,16 @@ Mac'te varsayılan tarayıcıda açılır.
 | `hand_landmarker.task` | El takibi modeli (yerel) |
 | `cevrimdisi_hazirla.py` | Çevrimdışı dosyaları indirir, bütünlüğünü doğrular |
 | `sunucu.py` | Yerel web sunucusu (yalnızca bu bilgisayardan erişilir) |
+| `pi_kamera.py` | Raspberry Pi kamera modülünü okur (`sunucu.py` kullanır) |
 | `start_web_game.sh` | Sunucuyu ve tarayıcıyı başlatır |
 | `kiosk_kur.sh` | Kiosk kurulumu / `--kaldir` ile kaldırma |
 | `main.py` | Eski OpenCV (masaüstü) sürümü |
 
 ## Raspberry Pi kamera modülü (şerit kablolu)
 
-USB kamerada gerekmez. Kamera modülünde bir kez:
-
-```bash
-sudo apt install -y pipewire wireplumber libspa-0.2-libcamera xdg-desktop-portal xdg-desktop-portal-gtk
-sudo reboot
-```
+Ek kurulum gerekmez. `sunucu.py` kamera modülünü `rpicam-vid` ile okuyup sayfaya verir; USB kamerayı
+ise tarayıcı kendisi açar. Kamerayı aynı anda tek program kullanabilir: "Raspberry Pi kamerası açılamadı"
+görürseniz kamerayı kullanan başka bir program ya da servis olup olmadığına bakın (`pgrep -a rpicam`).
 
 ## Sorun giderme
 

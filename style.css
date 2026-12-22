@@ -257,6 +257,7 @@ body {
 }
 
 #webcam,
+#pi_camera,
 #output_canvas {
     position: absolute;
     /* We will control size via JS to maintain aspect ratio cover */
@@ -264,7 +265,8 @@ body {
     max-height: 100%;
 }
 
-#webcam {
+#webcam,
+#pi_camera {
     transform: scaleX(-1);
     /* Mirror effect */
 }

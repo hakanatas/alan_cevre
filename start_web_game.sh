@@ -55,22 +55,10 @@ if [[ "$OSTYPE" == "linux-gnu"* ]]; then
         --disable-infobars
         --disable-session-crashed-bubble
         --no-first-run
+        # Pi kamera modulunu sunucu.py okur; Chromium kamerayi PipeWire ile tutmasin
+        --disable-features=Translate,WebRtcPipeWireCamera
         --password-store=basic
     )
-
-    # Raspberry Pi kamera modulu (serit kablolu) Chromium'a PipeWire uzerinden dogrudan ulasir.
-    # Paket yalnizca bu kamera icin kurulur; USB kamerada bu ayara gerek yok.
-    # rpicam-vid calisiyorsa kamerayi baska bir program tutuyordur ve dogrudan erisim takilir;
-    # o zaman PipeWire kapatilir, varsa o programin sanal kamerasi (v4l2loopback) kullanilir.
-    if pgrep -x rpicam-vid >/dev/null 2>&1; then
-        echo "UYARI: Kamerayi baska bir program (rpicam-vid) kullaniyor, sanal kamera denenecek."
-        FLAGS+=(--disable-features=Translate,WebRtcPipeWireCamera)
-    elif dpkg -s libspa-0.2-libcamera >/dev/null 2>&1; then
-        echo "Kameraya dogrudan (PipeWire) erisilecek."
-        FLAGS+=(--disable-features=Translate --enable-features=WebRtcPipeWireCamera)
-    else
-        FLAGS+=(--disable-features=Translate)
-    fi
 
     if [[ $KIOSK -eq 1 ]]; then
         # Ekran koruyucu / ekran kararmasini kapat (X11; Wayland'de komut yoksa sessizce gecer)
