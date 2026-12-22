@@ -156,10 +156,46 @@ body {
     flex-direction: column;
 }
 
-#level-indicator {
+.level-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+#level-name {
     font-size: 1.1rem;
+    font-weight: 800;
+    color: var(--neon-orange);
+    letter-spacing: 1px;
+}
+
+#level-indicator {
+    font-size: 1rem;
     color: rgba(255, 255, 255, 0.6);
     letter-spacing: 1px;
+}
+
+/* Seviye göstergesi: biten yeşil, şimdiki turuncu, sıradakiler soluk */
+#level-pips {
+    display: flex;
+    gap: 5px;
+}
+
+#level-pips span {
+    width: 22px;
+    height: 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.15);
+    transition: background 0.3s ease;
+}
+
+#level-pips span.done {
+    background: var(--neon-green);
+}
+
+#level-pips span.current {
+    background: var(--neon-orange);
+    box-shadow: 0 0 8px var(--neon-orange);
 }
 
 #instruction-text {
@@ -221,6 +257,7 @@ body {
 }
 
 #webcam,
+#camera_frame,
 #output_canvas {
     position: absolute;
     /* We will control size via JS to maintain aspect ratio cover */
@@ -228,7 +265,8 @@ body {
     max-height: 100%;
 }
 
-#webcam {
+#webcam,
+#camera_frame {
     transform: scaleX(-1);
     /* Mirror effect */
 }
@@ -367,6 +405,10 @@ body {
     transition: color 0.3s ease;
 }
 
+.stat-item.dim {
+    opacity: 0.35;
+}
+
 .stat-item.active-match .value {
     color: var(--neon-green);
     text-shadow: 0 0 10px rgba(50, 255, 50, 0.5);
@@ -392,6 +434,101 @@ body {
     font-size: 0.95rem;
     color: rgba(255, 255, 255, 0.6);
     font-weight: 500;
+}
+
+/* --- SEVİYE TANITIM KARTI --- */
+#level-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background: rgba(0, 0, 0, 0.65);
+    z-index: 25;
+    opacity: 0;
+    transition: opacity 0.3s ease;
+}
+
+#level-overlay.visible {
+    opacity: 1;
+}
+
+.level-content {
+    text-align: center;
+    max-width: 70%;
+}
+
+.level-content > * {
+    opacity: 0;
+    transform: translateY(16px);
+}
+
+/* Kademeli açılış: etiket → başlık → açıklama */
+#level-overlay.visible .level-content > * {
+    animation: rise-in 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+#level-overlay.visible .level-content > :nth-child(2) {
+    animation-delay: 0.12s;
+}
+
+#level-overlay.visible .level-content > :nth-child(3) {
+    animation-delay: 0.24s;
+}
+
+@keyframes rise-in {
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.level-kicker {
+    display: block;
+    font-size: 1.1rem;
+    font-weight: 600;
+    letter-spacing: 4px;
+    color: var(--neon-orange);
+}
+
+.level-content h1 {
+    font-size: 5rem;
+    font-weight: 800;
+    color: var(--neon-blue);
+    text-shadow: 0 0 30px rgba(0, 210, 255, 0.6);
+    margin: 6px 0 14px;
+}
+
+.level-content p {
+    font-size: 1.5rem;
+    color: var(--text-white);
+}
+
+/* Canlı video yalnızca kaynak; ekranda #camera_frame görünür */
+#webcam {
+    visibility: hidden;
+}
+
+/* Tanı modu (?tani=1) */
+#tani {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    max-width: calc(100% - 24px);
+    padding: 12px 16px;
+    font: 16px/1.5 monospace;
+    white-space: pre-wrap;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.8);
+    border-left: 4px solid var(--neon-orange);
+    z-index: 30;
+    pointer-events: none;
+}
+
+/* Kiosk modu: fare imleci görünmesin */
+body.kiosk,
+body.kiosk * {
+    cursor: none !important;
 }
 
 /* HELPER CLASSES */

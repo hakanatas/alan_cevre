@@ -1,9 +1,85 @@
+// MediaPipe Tasks Vision kaynakları: önce yerel kopya (cevrimdisi_hazirla.py ile indirilir,
+// internetsiz çalışır), yoksa CDN. JS ve WASM aynı sürümde olmalı; sürümü değiştirirsen
+// cevrimdisi_hazirla.py içindeki MP_VERSION'ı da güncelle.
+const MP_VERSION = "0.10.0";
+const MP_SOURCES = [
+    { name: "yerel", bundle: "./vendor/mediapipe/vision_bundle.js", wasm: "./vendor/mediapipe/wasm" },
+    {
+        name: "CDN",
+        bundle: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`,
+        wasm: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/wasm`,
+    },
+];
 
-// Import MediaPipe Tasks Vision from CDN
-import {
-    HandLandmarker,
-    FilesetResolver
-} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js";
+const PARAMS = new URLSearchParams(location.search);
+
+// --- CONFIGURATION ---
+const REF_WIDTH = 1280;            // PIXELS_PER_UNIT bu genişliğe göre ayarlandı
+const BASE_PIXELS_PER_UNIT = 60;   // farklı kamera çözünürlüklerinde oranlanır
+const HOLD_DURATION = 2500;        // ms: şekil bu süre sabit kalınca kontrol edilir (düşünme payı)
+const FAIL_FEEDBACK_MS = 2000;
+const FRAME_TIMEOUT_MS = 6000;     // kamera açıldıktan sonra ilk kare için en uzun bekleme
+const SLOW_CAMERA_MS = 5000;       // bu süreden sonra ekranda neyin beklendiği yazılır
+const SUCCESS_COUNTDOWN = 5;
+const SMOOTHING = 0.5;             // 0 = yumuşatma yok, 1'e yaklaştıkça daha yavaş/sakin
+const TIP_EXTEND = 0.42;           // model ucu parmağın etli kısmının ortasına koyar; gerçek uç son boğumun ~%42 ilerisi (fotoğrafta ölçüldü)
+const HYSTERESIS = 0.15;           // birim sınırında titremeyi önleyen ölü bölge
+const LOCAL_MODEL = "hand_landmarker.task"; // repodaki model: çevrimdışı çalışır, 7.8 MB indirme yok
+
+const TASKS_PER_LEVEL = 3;
+const LEVEL_INTRO_MS = 3500;
+const IDLE_RESET_MS = 90000;       // bu süre el görünmezse yeni oyuncu var sayılır, 1. seviyeye dönülür
+
+// Ekrana ve kollara sığan dikdörtgenler: kenarlar 2–5 birim
+const RECTS = [];
+for (let w = 2; w <= 5; w++) for (let h = w; h <= 5; h++) RECTS.push({ w, h, area: w * h, perimeter: 2 * (w + h) });
+
+const uniq = (arr) => [...new Set(arr)];
+
+// Seviyeler: önce tek ölçü, sonra ikisi birden, en sonda canlı sayılar gizli.
+// ask: hangi ölçülerin hedeflendiği; live: alttaki "SENİN YAPTIĞIN" sayıları görünsün mü
+const LEVELS = [
+    {
+        name: "ALAN",
+        hint: "İstenen ALANDA bir dikdörtgen yap. İçindeki kareleri say!",
+        ask: { area: true, perimeter: false },
+        live: true,
+        pool: () => uniq(RECTS.filter((r) => r.h <= 4).map((r) => r.area)).map((area) => ({ area })),
+    },
+    {
+        name: "ÇEVRE",
+        hint: "İstenen ÇEVREDE bir dikdörtgen yap. Kenarları dolaş, birimleri say!",
+        ask: { area: false, perimeter: true },
+        live: true,
+        pool: () => uniq(RECTS.filter((r) => r.h <= 4).map((r) => r.perimeter)).map((perimeter) => ({ perimeter })),
+    },
+    {
+        name: "ALAN + ÇEVRE",
+        hint: "Hem alanı hem çevreyi tutturan dikdörtgeni bul!",
+        ask: { area: true, perimeter: true },
+        live: true,
+        pool: () => RECTS.filter((r) => r.area <= 10).map(({ area, perimeter }) => ({ area, perimeter })),
+    },
+    {
+        name: "USTA",
+        hint: "Sayılar artık gizli! Kareleri ve kenarları kendin say.",
+        ask: { area: true, perimeter: true },
+        live: false,
+        pool: () => RECTS.filter((r) => r.area >= 12).map(({ area, perimeter }) => ({ area, perimeter })),
+    },
+];
+
+// Öğretmen için: index.html?seviye=3 → 3. seviyeden başla
+const START_LEVEL = Math.min(
+    LEVELS.length - 1,
+    Math.max(0, (parseInt(PARAMS.get("seviye"), 10) || 1) - 1)
+);
+
+const PRAISE_MESSAGES = ["HARİKA!", "MÜKEMMEL!", "DOĞRU YAPTIN!", "SÜPERSİN!", "TEBRİKLER!", "BRAVO!"];
+
+const COLOR_OK = "#32ff32";
+const COLOR_FAIL = "#ff3232";
+const COLOR_TIP = "#00d2ff";
 
 // --- AUDIO SYSTEM (Web Audio API) ---
 let audioCtx = null;
@@ -12,359 +88,602 @@ function initAudio() {
     if (!audioCtx) {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     }
+    // Tarayıcı kullanıcı etkileşimi olmadan başlatırsa "suspended" kalır
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+}
+
+function tone(freq, start, duration, { type = "sine", volume = 0.3 } = {}) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(volume, start);
+    gain.gain.linearRampToValueAtTime(0.01, start + duration);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(start);
+    osc.stop(start + duration + 0.05);
 }
 
 function playSuccessSound() {
     initAudio();
     const now = audioCtx.currentTime;
-
-    // Success melody: ascending notes
-    const notes = [523.25, 659.25, 783.99, 1046.50]; // C5, E5, G5, C6
-    notes.forEach((freq, i) => {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.frequency.value = freq;
-        osc.type = 'sine';
-        gain.gain.setValueAtTime(0.3, now + i * 0.1);
-        gain.gain.exponentialDecayTo && gain.gain.exponentialDecayTo(0.01, now + i * 0.1 + 0.3);
-        gain.gain.setValueAtTime(0.3, now + i * 0.1);
-        gain.gain.linearRampToValueAtTime(0.01, now + i * 0.1 + 0.25);
-        osc.start(now + i * 0.1);
-        osc.stop(now + i * 0.1 + 0.3);
-    });
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, now + i * 0.1, 0.25)); // C5 E5 G5 C6
 }
 
 function playFailSound() {
     initAudio();
-    const now = audioCtx.currentTime;
-
-    // Fail sound: low buzzer
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.frequency.value = 200;
-    osc.type = 'square';
-    gain.gain.setValueAtTime(0.2, now);
-    gain.gain.linearRampToValueAtTime(0.01, now + 0.4);
-    osc.start(now);
-    osc.stop(now + 0.4);
+    tone(200, audioCtx.currentTime, 0.4, { type: "square", volume: 0.2 });
 }
 
 function playTickSound() {
     initAudio();
-    const now = audioCtx.currentTime;
-
-    // Tick sound: short blip
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.frequency.value = 880;
-    osc.type = 'sine';
-    gain.gain.setValueAtTime(0.15, now);
-    gain.gain.linearRampToValueAtTime(0.01, now + 0.08);
-    osc.start(now);
-    osc.stop(now + 0.1);
+    tone(880, audioCtx.currentTime, 0.08, { volume: 0.15 });
 }
 
-// --- CONFIGURATION ---
-const PIXELS_PER_UNIT = 60;
-const QUESTIONS_SOURCE = [
-    { area: 15, perimeter: 16 }, { area: 12, perimeter: 14 },
-    { area: 16, perimeter: 16 }, { area: 8, perimeter: 12 },
-    { area: 20, perimeter: 18 }, { area: 9, perimeter: 12 },
-    { area: 10, perimeter: 14 }, { area: 6, perimeter: 10 },
-];
+// Kiosk modunda (start_web_game.sh ?kiosk=1 ile açar) fare imlecini gizle
+if (PARAMS.has("kiosk")) document.body.classList.add("kiosk");
+
+// Otomatik başlatmada ses askıda kalırsa ilk dokunuş/tıklamada aç
+window.addEventListener("pointerdown", initAudio, { passive: true });
+window.addEventListener("keydown", initAudio);
+
+// --- DOM ---
+const $ = (id) => document.getElementById(id);
+const video = $("webcam");
+// Ekranda görünen kamera karesi. Canlı video yerine, elin arandığı karenin kendisi gösterilir;
+// böylece noktalar hesaplama sürerken hareket eden parmağın gerisinde kalmaz.
+const frameCanvas = $("camera_frame");
+const frameCtx = frameCanvas.getContext("2d", { alpha: false });
+const canvasElement = $("output_canvas");
+const canvasCtx = canvasElement.getContext("2d");
+const viewport = $("viewport");
+const loadingScreen = $("loading-screen");
+const loadingText = $("loading-text");
+const loadingSubtext = $("loading-subtext");
+const loadingSpinner = $("loading-spinner");
+const handUiOverlay = $("hand-ui-overlay");
+const successOverlay = $("success-overlay");
+const successTitle = successOverlay.querySelector("h1");
+const timerValEl = $("timer-val");
+const elTargetArea = $("target-area");
+const elTargetPerim = $("target-perimeter");
+const elLevel = $("level-indicator");
+const elLevelName = $("level-name");
+const elLevelPips = $("level-pips");
+const elInstruction = $("instruction-text");
+const targetAreaItem = $("target-area-item");
+const targetPerimItem = $("target-perim-item");
+const targetDivider = $("target-divider");
+const levelOverlay = $("level-overlay");
+const successSubtitle = successOverlay.querySelector("p");
+const nextLabelEl = $("next-label");
+const elCurrentArea = $("current-area");
+const elCurrentPerim = $("current-perimeter");
+const boxUserArea = $("user-area-box");
+const boxUserPerim = $("user-perimeter-box");
+const progressLine = document.querySelector(".progress-line");
 
 // --- STATE ---
-let handLandmarker = undefined;
-let webcamRunning = false;
-let lastVideoTime = -1;
-let results = undefined;
+let handLandmarker = null;
+let delegate = "GPU";
+let lastFrameId = -1;
+let piFrame = 0;            // Pi kamera modülü kullanılıyorsa son karenin numarası, yoksa 0
+let results = null;
+let levelIndex = 0;
 let qIndex = 0;
 let questions = [];
 let isSuccess = false;
-let successTimer = null;
+let inIntro = false;
+let lastHandsSeen = 0;
 let frozenShape = null;
+let pixelsPerUnit = BASE_PIXELS_PER_UNIT;
 
-// Hold Logic State
 let holdStartTime = null;
-const HOLD_DURATION = 1000; // 1 second (Faster)
+let verdictGiven = false;   // aynı şekil tutuldukça tekrar tekrar "YANLIŞ" verilmesin
 let prevUnitW = 0;
 let prevUnitH = 0;
-let failFeedbackTimer = null;
+let failUntil = 0;
+let smoothBox = null;       // {left, right, top, bottom} — titreşimi azaltmak için EMA
 
-// Random Praise Messages
-const PRAISE_MESSAGES = [
-    "HARİKA!",
-    "MÜKEMMEL!",
-    "DOĞRU YAPTIN!",
-    "SÜPERSİN!",
-    "TEBRİKLER!",
-    "BRAVO!"
-];
+let shownArea = -1;
+let shownPerim = -1;
 
-// DOM Elements
-const video = document.getElementById("webcam");
-const canvasElement = document.getElementById("output_canvas");
-const canvasCtx = canvasElement.getContext("2d");
-const loadingScreen = document.getElementById("loading-screen");
-const handUiOverlay = document.getElementById("hand-ui-overlay");
-const successOverlay = document.getElementById("success-overlay");
-const successTitle = successOverlay.querySelector("h1");
-const timerValEl = document.getElementById("timer-val");
-
-// UI Update Elements
-const elTargetArea = document.getElementById("target-area");
-const elTargetPerim = document.getElementById("target-perimeter");
-const elLevel = document.getElementById("level-indicator");
-const elCurrentArea = document.getElementById("current-area");
-const elCurrentPerim = document.getElementById("current-perimeter");
-const boxUserArea = document.getElementById("user-area-box");
-const boxUserPerim = document.getElementById("user-perimeter-box");
-const progressLine = document.querySelector(".progress-line");
-
-function shuffleQuestions() {
-    questions = [...QUESTIONS_SOURCE];
-    // Fisher-Yates shuffle for true randomness
-    for (let i = questions.length - 1; i > 0; i--) {
+// --- HELPERS ---
+function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
-        [questions[i], questions[j]] = [questions[j], questions[i]];
+        [arr[i], arr[j]] = [arr[j], arr[i]];
     }
+    return arr;
+}
+
+const level = () => LEVELS[levelIndex];
+
+function isCorrect(q, area, perim) {
+    return (q.area === undefined || q.area === area) && (q.perimeter === undefined || q.perimeter === perim);
+}
+
+function showError(title, detail) {
+    loadingScreen.classList.remove("hidden");
+    loadingScreen.style.opacity = 1;
+    loadingSpinner?.classList.add("hidden");
+    loadingText.innerText = title;
+    loadingSubtext.innerText = detail;
+}
+
+// Canvas piksel koordinatını viewport içindeki ekran koordinatına çevirir.
+// Canvas CSS ile ölçekleniyor ve aynalanıyor (scaleX(-1)); etiketler bu yüzden doğrudan
+// canvas koordinatıyla yerleştirilince yanlış yerde çıkıyordu.
+function toViewport(x, y) {
+    const c = canvasElement.getBoundingClientRect();
+    const v = viewport.getBoundingClientRect();
+    return {
+        x: c.left - v.left + (1 - x / canvasElement.width) * c.width,
+        y: c.top - v.top + (y / canvasElement.height) * c.height,
+    };
+}
+
+function placeLabel(el, x, y) {
+    const p = toViewport(x, y);
+    el.style.left = `${p.x}px`;
+    el.style.top = `${p.y}px`;
+}
+
+function clearOverlay() {
+    if (handUiOverlay.firstChild) handUiOverlay.replaceChildren();
+}
+
+// Yuvarlama + histerezis: sınırda (ör. 3.49 ↔ 3.51) her karede değişip tutmayı sıfırlamasın
+function toUnits(rawPx, prev) {
+    const v = rawPx / pixelsPerUnit;
+    if (prev > 0 && Math.abs(v - prev) < 0.5 + HYSTERESIS) return prev;
+    return Math.max(1, Math.round(v));
 }
 
 // --- INITIALIZATION ---
+async function loadMediaPipe() {
+    for (const src of MP_SOURCES) {
+        try {
+            const mod = await import(src.bundle);
+            console.info(`MediaPipe kaynağı: ${src.name}`);
+            return { ...src, mod };
+        } catch (err) {
+            console.warn(`MediaPipe ${src.name} kaynaktan yüklenemedi:`, err);
+        }
+    }
+    throw new Error("MediaPipe hiçbir kaynaktan yüklenemedi");
+}
+
 async function createHandLandmarker() {
-    const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm"
-    );
-    handLandmarker = await HandLandmarker.createFromOptions(vision, {
-        baseOptions: {
-            modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`,
-            delegate: "GPU"
-        },
+    const src = await loadMediaPipe();
+    const { HandLandmarker, FilesetResolver } = src.mod;
+    const vision = await FilesetResolver.forVisionTasks(src.wasm);
+    const opts = (delegate) => ({
+        baseOptions: { modelAssetPath: LOCAL_MODEL, delegate },
         runningMode: "VIDEO",
-        numHands: 2
+        numHands: 2,
     });
-
-    // Model loaded - auto-start the game (for Raspberry Pi kiosk mode)
-    const loadingText = document.getElementById("loading-text");
-    const loadingSubtext = document.getElementById("loading-subtext");
-
-    loadingText.innerText = "Başlatılıyor...";
-    loadingSubtext.innerText = "Kamera açılıyor";
-
-    // Auto-start without button click
-    initAudio();
-
-    loadingScreen.style.opacity = 0;
-    setTimeout(() => {
-        loadingScreen.classList.add("hidden");
-        enableCam();
-    }, 500);
+    delegate = chooseDelegate();
+    try {
+        handLandmarker = await HandLandmarker.createFromOptions(vision, opts(delegate));
+    } catch (err) {
+        if (delegate === "CPU") throw err;
+        console.warn("GPU ile açılamadı, CPU'ya geçiliyor:", err);
+        delegate = "CPU";
+        handLandmarker = await HandLandmarker.createFromOptions(vision, opts(delegate));
+    }
+    console.info(`El modeli: ${delegate}, ekran kartı: ${gpuName()}`);
 }
 
-function hasGetUserMedia() {
-    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+function gpuName() {
+    const gl = document.createElement("canvas").getContext("webgl2");
+    if (!gl) return "WebGL yok";
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    const name = gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return name;
 }
 
-function enableCam() {
-    if (!handLandmarker) {
-        console.log("Wait! handLandmarker not loaded yet.");
+// Raspberry Pi'nin ekran kartında (V3D) model hatasız başlasa da el bulamayabiliyor; orada CPU kullan.
+// ?islemci=gpu ya da ?islemci=cpu ile elle seçilebilir.
+function chooseDelegate() {
+    const wanted = PARAMS.get("islemci")?.toUpperCase();
+    if (wanted === "GPU" || wanted === "CPU") return wanted;
+    return /V3D|VideoCore|Broadcom/i.test(gpuName()) ? "CPU" : "GPU";
+}
+
+// --- Tanı modu (?tani=1): el algılama neden çalışmıyor sorusunu ekranda yanıtlar ---
+const diag = { frames: 0, withHands: 0, ms: 0, since: 0, error: "" };
+let diagEl = null;
+
+function startDiagnostics() {
+    diagEl = document.createElement("pre");
+    diagEl.id = "tani";
+    viewport.appendChild(diagEl);
+    const gpu = gpuName();
+    diag.since = performance.now();
+    setInterval(() => {
+        const now = performance.now();
+        const n = diag.frames;
+        diagEl.textContent = [
+            `İşlemci  : ${delegate}   (değiştir: C = CPU, G = GPU)`,
+            `Kart     : ${gpu}`,
+            `Görüntü  : ${canvasElement.width}x${canvasElement.height}`,
+            `Hız      : ${(n / ((now - diag.since) / 1000)).toFixed(1)} kare/sn, ${n ? (diag.ms / n).toFixed(0) : "-"} ms`,
+            `El       : ${results?.landmarks?.length ?? 0}   (son saniyede ${diag.withHands}/${n} karede)`,
+            `Hata     : ${diag.error || "yok"}`,
+        ].join("\n");
+        Object.assign(diag, { frames: 0, withHands: 0, ms: 0, since: now });
+    }, 1000);
+    window.addEventListener("keydown", (e) => {
+        const choice = { c: "cpu", g: "gpu" }[e.key.toLowerCase()];
+        if (!choice) return;
+        PARAMS.set("islemci", choice);
+        location.search = PARAMS;
+    });
+}
+
+// Kamerayı açar ve ilk kare gelene kadar bekler; kare gelmezse kamerayı bırakıp hata verir
+async function openCamera(videoConstraints) {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+    const label = stream.getVideoTracks()[0]?.label || "adsız kamera";
+    console.info(`Kamera: ${label}`);
+    loadingSubtext.innerText = `Görüntü bekleniyor: ${label}`;
+
+    let timer;
+    try {
+        await new Promise((resolve, reject) => {
+            video.addEventListener("loadeddata", resolve, { once: true });
+            timer = setTimeout(() => {
+                const err = new Error(label);
+                err.name = "NoFramesError";
+                reject(err);
+            }, FRAME_TIMEOUT_MS);
+            video.srcObject = stream;
+            video.play().catch(reject); // gizli videoda otomatik oynatmaya güvenme
+        });
+    } catch (err) {
+        stream.getTracks().forEach((t) => t.stop());
+        video.srcObject = null;
+        throw err;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+// Raspberry Pi'de görüntü vermeyen video aygıtları da kamera gibi listelenebilir;
+// görüntü veren ilk kamerayı bulana kadar sırayla dene
+async function openWorkingCamera() {
+    const size = { width: { ideal: 1280 }, height: { ideal: 720 } };
+    let firstError;
+    try {
+        return await openCamera(size);
+    } catch (err) {
+        if (err.name === "NotAllowedError" || err.name === "NotFoundError") throw err;
+        firstError = err;
+    }
+
+    const cameras = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+    console.warn("İlk kamera açılamadı:", firstError, "Bulunanlar:", cameras.map((c) => c.label));
+    for (const { deviceId, label } of cameras) {
+        // Çözünürlük istenmiyor: bazı kameralar yalnızca kendi ayarında görüntü verir
+        try {
+            return await openCamera({ deviceId: { exact: deviceId } });
+        } catch (err) {
+            console.warn(`${label} açılamadı:`, err);
+        }
+    }
+    throw firstError;
+}
+
+// --- Raspberry Pi kamera modülü (sunucu.py → rpicam-vid) ---
+async function fetchPiFrame() {
+    const res = await fetch(`/kamera/kare?sonra=${piFrame}`);
+    if (!res.ok) throw new Error(await res.text());
+    const bitmap = await createImageBitmap(await res.blob());
+    if (frameCanvas.width !== bitmap.width || frameCanvas.height !== bitmap.height) {
+        frameCanvas.width = bitmap.width;
+        frameCanvas.height = bitmap.height;
+    }
+    frameCtx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    piFrame = Number(res.headers.get("X-Kare"));
+}
+
+// Kareleri birer birer ister; her istek o anki en yeni kareyi getirir, bu yüzden gecikme birikmez
+async function runPiCamera() {
+    let failures = 0;
+    for (;;) {
+        try {
+            await fetchPiFrame();
+            failures = 0;
+        } catch (err) {
+            console.warn("Pi kamerasından kare alınamadı:", err);
+            if (++failures >= 10) return location.reload(); // kiosk'ta kendi kendine toparlansın
+            await new Promise((r) => setTimeout(r, 1000));
+        }
+    }
+}
+
+// Kamera modülü varsa açar. Yoksa (Mac, USB kamera, GitHub Pages) false döner.
+async function openPiCamera() {
+    const info = await fetch("/kamera/bilgi").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (!info?.pi) return false;
+    loadingSubtext.innerText = "Raspberry Pi kamerası açılıyor";
+    await fetchPiFrame();
+    runPiCamera();
+    return true;
+}
+
+function setupCanvas(width, height) {
+    // Canvas boyutu bir kez ayarlanır (her karede ayarlamak tamponu yeniden oluşturur)
+    canvasElement.width = width;
+    canvasElement.height = height;
+    pixelsPerUnit = BASE_PIXELS_PER_UNIT * (width / REF_WIDTH);
+}
+
+async function enableCam() {
+    let piError = null;
+    try {
+        if (await openPiCamera()) return setupCanvas(frameCanvas.width, frameCanvas.height);
+    } catch (err) {
+        console.warn("Pi kamerası açılamadı, tarayıcı kamerası deneniyor:", err);
+        piError = err;
+    }
+    try {
+        await enableBrowserCam();
+    } catch (err) {
+        if (!piError) throw err;
+        piError.name = "PiCameraError"; // asıl neden bu; tarayıcının hatası yanıltıcı olur
+        throw piError;
+    }
+    frameCanvas.width = video.videoWidth;
+    frameCanvas.height = video.videoHeight;
+    setupCanvas(video.videoWidth, video.videoHeight);
+}
+
+async function enableBrowserCam() {
+    if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Bu tarayıcı kamera erişimini desteklemiyor.");
+    }
+
+    // Tarayıcı izin sorusu ya da kamera sistemi yanıt vermezse ekranda nedenini söyle
+    const slowTimer = setTimeout(async () => {
+        const perm = await navigator.permissions?.query({ name: "camera" }).catch(() => null);
+        if (video.srcObject) return;
+        loadingSubtext.innerText = perm?.state === "prompt"
+            ? "Kamera izni bekleniyor: açılan pencerede \"İzin ver\" seçin"
+            : "Kamera sistemi yanıt vermiyor, bekleniyor...";
+    }, SLOW_CAMERA_MS);
+
+    try {
+        await openWorkingCamera();
+    } finally {
+        clearTimeout(slowTimer);
+    }
+}
+
+async function start() {
+    try {
+        await createHandLandmarker();
+    } catch (err) {
+        console.error(err);
+        showError(
+            "Yapay zekâ modeli yüklenemedi",
+            "İnternet yoksa bir kez internetliyken 'python3 cevrimdisi_hazirla.py' çalıştırın."
+        );
         return;
     }
 
-    if (hasGetUserMedia()) {
-        const constraints = {
-            video: {
-                width: 1280,
-                height: 720
-            }
-        };
+    loadingText.innerText = "Başlatılıyor...";
+    loadingSubtext.innerText = "Kamera açılıyor";
+    initAudio();
 
-        navigator.mediaDevices.getUserMedia(constraints).then((stream) => {
-            video.srcObject = stream;
-            video.addEventListener("loadeddata", predictWebcam);
-            webcamRunning = true;
-            shuffleQuestions();
-            updateUI(questions[0]);
-        });
-    } else {
-        console.warn("getUserMedia() is not supported by your browser");
+    try {
+        await enableCam();
+    } catch (err) {
+        console.error(err);
+        const messages = {
+            NotAllowedError: ["Kamera izni verilmedi", "Tarayıcıdan kamera iznini verip sayfayı yenileyin."],
+            PiCameraError: ["Raspberry Pi kamerası açılamadı", err.message],
+            NoFramesError: ["Kameradan görüntü gelmiyor", `Seçilen kamera: ${err.message}`],
+        };
+        const [title, detail] = messages[err?.name] ||
+            ["Kamera açılamadı", `Kameranın takılı olduğundan emin olun. (${err?.name}: ${err?.message})`];
+        showError(title, detail);
+        return;
     }
+
+    buildLevelPips();
+    loadingScreen.style.opacity = 0;
+    setTimeout(() => loadingScreen.classList.add("hidden"), 500);
+    startLevel(START_LEVEL);
+    if (PARAMS.has("tani")) startDiagnostics();
+
+    requestAnimationFrame(predictWebcam);
 }
 
 // --- GAME LOOP ---
-async function predictWebcam() {
-    canvasElement.style.width = video.videoWidth;
-    canvasElement.style.height = video.videoHeight;
-    canvasElement.width = video.videoWidth;
-    canvasElement.height = video.videoHeight;
-
-    let startTimeMs = performance.now();
-    if (lastVideoTime !== video.currentTime) {
-        lastVideoTime = video.currentTime;
-        results = handLandmarker.detectForVideo(video, startTimeMs);
+let detectFailures = 0;
+function detectHands(now) {
+    const t0 = performance.now();
+    try {
+        if (!piFrame) frameCtx.drawImage(video, 0, 0, frameCanvas.width, frameCanvas.height);
+        results = handLandmarker.detectForVideo(frameCanvas, now);
+        detectFailures = 0;
+    } catch (err) {
+        // Tek karelik hata oyunu durdurmasın; sürerse sessiz kalma
+        results = null;
+        diag.error = String(err?.message || err).slice(0, 200);
+        if (++detectFailures === 1) console.error("El algılama hatası:", err);
+        if (detectFailures === 60) showError("El algılama çalışmıyor", diag.error);
     }
-
-    canvasCtx.save();
-    canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
-
-    if (isSuccess && frozenShape) {
-        drawShape(frozenShape.left, frozenShape.top, frozenShape.right, frozenShape.bottom, frozenShape.unitW, frozenShape.unitH, frozenShape.snappedRight, frozenShape.snappedBottom, true, false);
-    } else if (results.landmarks && !isSuccess) {
-        processGameLogic(results.landmarks);
-    } else if (failFeedbackTimer && !isSuccess) {
-        // Option: Show fail state briefly even if hands lost? Maybe not needed.
-    }
-
-    canvasCtx.restore();
-
-    if (webcamRunning) {
-        window.requestAnimationFrame(predictWebcam);
-    }
+    diag.frames++;
+    diag.ms += performance.now() - t0;
+    if (results?.landmarks?.length) diag.withHands++;
 }
 
-function processGameLogic(landmarks) {
-    handUiOverlay.innerHTML = '';
+function predictWebcam(now) {
+    // Yalnızca yeni kare geldiyse modeli çalıştır
+    const frameId = piFrame || video.currentTime;
+    if (frameId !== lastFrameId) {
+        lastFrameId = frameId;
+        detectHands(now);
+    }
+
+    canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+    if (results?.landmarks?.length) lastHandsSeen = now;
+
+    if (isSuccess) {
+        if (frozenShape) drawShape(frozenShape, true, false);
+    } else if (inIntro) {
+        clearOverlay();
+    } else if (results?.landmarks) {
+        processGameLogic(results.landmarks, now);
+    }
+
+    // Oyuncu gitti: bir sonraki çocuk baştan başlasın
+    const progressed = levelIndex !== START_LEVEL || qIndex > 0;
+    if (!isSuccess && !inIntro && progressed && now - lastHandsSeen > IDLE_RESET_MS) {
+        startLevel(START_LEVEL);
+    }
+
+    requestAnimationFrame(predictWebcam);
+}
+
+function resetTracking() {
+    holdStartTime = null;
+    verdictGiven = false;
+    prevUnitW = 0;
+    prevUnitH = 0;
+    smoothBox = null;
+}
+
+function fingertip(hand) {
+    const joint = hand[7];
+    const tip = hand[8];
+    return { x: tip.x + (tip.x - joint.x) * TIP_EXTEND, y: tip.y + (tip.y - joint.y) * TIP_EXTEND };
+}
+
+function processGameLogic(landmarks, now) {
     const w = canvasElement.width;
     const h = canvasElement.height;
 
-    // Draw fingers
+    canvasCtx.fillStyle = COLOR_TIP;
     for (const hand of landmarks) {
-        const idxTip = hand[8];
-        const cx = idxTip.x * w;
-        const cy = idxTip.y * h;
+        const tip = fingertip(hand);
         canvasCtx.beginPath();
-        canvasCtx.arc(cx, cy, 8, 0, 2 * Math.PI);
-        canvasCtx.fillStyle = "#00d2ff";
+        canvasCtx.arc(tip.x * w, tip.y * h, 8, 0, 2 * Math.PI);
         canvasCtx.fill();
     }
 
-    if (landmarks.length === 2) {
-        const hand1 = landmarks[0][8];
-        const hand2 = landmarks[1][8];
-
-        // Calculate Bounding Box
-        let left = Math.min(hand1.x * w, hand2.x * w);
-        let right = Math.max(hand1.x * w, hand2.x * w);
-        let top = Math.min(hand1.y * h, hand2.y * h);
-        let bottom = Math.max(hand1.y * h, hand2.y * h);
-
-        let rawW = right - left;
-        let rawH = bottom - top;
-
-        let unitW = Math.max(1, Math.round(rawW / PIXELS_PER_UNIT));
-        let unitH = Math.max(1, Math.round(rawH / PIXELS_PER_UNIT));
-
-        let currentArea = unitW * unitH;
-        let currentPerim = 2 * (unitW + unitH);
-
-        let snappedRight = left + unitW * PIXELS_PER_UNIT;
-        let snappedBottom = top + unitH * PIXELS_PER_UNIT;
-
-        let isFailEffect = (failFeedbackTimer !== null);
-
-        // Draw Live Shape
-        drawShape(left, top, right, bottom, unitW, unitH, snappedRight, snappedBottom, false, isFailEffect);
-
-        updateStats(currentArea, currentPerim);
-
-        // --- STABILITY CHECK LOGIC ---
-        // If dimensions match previous frame
-        if (unitW === prevUnitW && unitH === prevUnitH) {
-            if (!holdStartTime) {
-                holdStartTime = Date.now();
-                failFeedbackTimer = null; // Reset any fail effect
-            }
-
-            let elapsed = Date.now() - holdStartTime;
-            let progress = Math.min(elapsed / HOLD_DURATION, 1.0);
-
-            // Draw Progress Indicator (Circle filling up)
-            // Center of the shape
-            drawHoldProgress(left + (snappedRight - left) / 2, top - 40, progress);
-
-            if (progress >= 1.0) {
-                // Held long enough, check correctness
-                let target = questions[qIndex];
-                if (currentArea === target.area && currentPerim === target.perimeter) {
-                    triggerSuccess(unitW, unitH, left, top, snappedRight, snappedBottom, right, bottom);
-                } else {
-                    triggerFail(left, top, snappedRight - left, snappedBottom - top); // Visual feedback for wrong answer
-                }
-                holdStartTime = null; // Reset hold
-            }
-
-        } else {
-            // Movement detected (dimensions changed)
-            holdStartTime = null;
-            failFeedbackTimer = null; // Clear fail feedback if moving
-        }
-
-        // Update History
-        prevUnitW = unitW;
-        prevUnitH = unitH;
-
-    } else {
+    if (landmarks.length !== 2) {
+        clearOverlay();
         updateStats(0, 0);
+        resetTracking();
+        return;
+    }
+
+    const a = fingertip(landmarks[0]);
+    const b = fingertip(landmarks[1]);
+    const raw = {
+        left: Math.min(a.x, b.x) * w,
+        right: Math.max(a.x, b.x) * w,
+        top: Math.min(a.y, b.y) * h,
+        bottom: Math.max(a.y, b.y) * h,
+    };
+
+    // Kenarlar üzerinde üstel yumuşatma (el sırası karede değişse de min/max sayesinde tutarlı)
+    if (!smoothBox) {
+        smoothBox = raw;
+    } else {
+        // Yalnızca küçük titremeyi yumuşat; el gerçekten hareket edince çerçeve parmağın gerisinde kalmasın
+        const jitter = pixelsPerUnit / 4;
+        for (const k in raw) {
+            const weight = SMOOTHING * Math.max(0, 1 - Math.abs(raw[k] - smoothBox[k]) / jitter);
+            smoothBox[k] = smoothBox[k] * weight + raw[k] * (1 - weight);
+        }
+    }
+    const { left, top, right, bottom } = smoothBox;
+
+    const unitW = toUnits(right - left, prevUnitW);
+    const unitH = toUnits(bottom - top, prevUnitH);
+    const area = unitW * unitH;
+    const perim = 2 * (unitW + unitH);
+
+    // Köşeler parmak uçlarında kalır; bölmeler aradaki alana eşit dağıtılır
+    const shape = { left, top, right, bottom, unitW, unitH };
+
+    const changed = unitW !== prevUnitW || unitH !== prevUnitH;
+    prevUnitW = unitW;
+    prevUnitH = unitH;
+
+    if (changed) {
         holdStartTime = null;
-        prevUnitW = 0;
-        prevUnitH = 0;
+        verdictGiven = false;
+        failUntil = 0;
+    }
+
+    drawShape(shape, false, now < failUntil);
+    updateStats(area, perim);
+
+    if (verdictGiven) return; // karar verildi; kullanıcı şekli değiştirene kadar bekle
+
+    if (holdStartTime === null) holdStartTime = now;
+    const progress = Math.min((now - holdStartTime) / HOLD_DURATION, 1);
+    drawHoldProgress(left + (right - left) / 2, top - 40, progress);
+
+    if (progress < 1) return;
+
+    verdictGiven = true;
+    holdStartTime = null;
+    if (isCorrect(questions[qIndex], area, perim)) {
+        triggerSuccess(shape);
+    } else {
+        triggerFail(shape, now);
     }
 }
 
-function triggerFail(x, y, w, h) {
-    // Play fail sound
+let failLabelTimer = null;
+function triggerFail(shape, now) {
     playFailSound();
+    failUntil = now + FAIL_FEEDBACK_MS;
 
-    // Set a timer to show red effect
-    failFeedbackTimer = Date.now();
-
-    // Add Shake Effect to body
+    // Animasyonu yeniden tetikle
+    document.body.classList.remove("shake-effect");
+    void document.body.offsetWidth;
     document.body.classList.add("shake-effect");
 
-    // Show "YANLIŞ" Label
-    const viewport = document.getElementById("viewport"); // Use viewport which isn't cleared
+    viewport.querySelector(".fail-label")?.remove();
     const label = document.createElement("div");
     label.className = "fail-label";
     label.innerText = "YANLIŞ";
-    label.style.left = (x + w / 2) + "px";
-    label.style.top = (y + h / 2) + "px";
+    placeLabel(label, (shape.left + shape.right) / 2, (shape.top + shape.bottom) / 2);
     viewport.appendChild(label);
 
-    // Auto clear after 2000ms
-    setTimeout(() => {
-        failFeedbackTimer = null;
+    clearTimeout(failLabelTimer);
+    failLabelTimer = setTimeout(() => {
         document.body.classList.remove("shake-effect");
-        if (label.parentNode) label.parentNode.removeChild(label);
-    }, 2000);
+        label.remove();
+    }, FAIL_FEEDBACK_MS);
 }
 
 function drawHoldProgress(cx, cy, progress) {
     const radius = 20;
+    canvasCtx.lineWidth = 4;
 
-    // Background Circle
     canvasCtx.beginPath();
     canvasCtx.arc(cx, cy, radius, 0, 2 * Math.PI);
     canvasCtx.strokeStyle = "rgba(255, 255, 255, 0.3)";
-    canvasCtx.lineWidth = 4;
     canvasCtx.stroke();
 
-    // Progress Arc
     const startAngle = -Math.PI / 2;
-    const endAngle = startAngle + (2 * Math.PI * progress);
-
     canvasCtx.beginPath();
-    canvasCtx.arc(cx, cy, radius, startAngle, endAngle);
-    canvasCtx.strokeStyle = "#ffffff"; // Neutral white for holding
-    canvasCtx.lineWidth = 4;
+    canvasCtx.arc(cx, cy, radius, startAngle, startAngle + 2 * Math.PI * progress);
+    canvasCtx.strokeStyle = "#ffffff";
     canvasCtx.stroke();
 
-    // Text
     canvasCtx.fillStyle = "#fff";
     canvasCtx.font = "bold 10px sans-serif";
     canvasCtx.textAlign = "center";
@@ -372,138 +691,180 @@ function drawHoldProgress(cx, cy, progress) {
     canvasCtx.fillText("TUT", cx, cy);
 }
 
-function drawShape(left, top, right, bottom, unitW, unitH, snappedRight, snappedBottom, isFrozen, isFail) {
-    // Colors
-    let mainColor = "#32ff32"; // Green (Default/Success)
+// Doğru cevapta gösterilen şekil: aynı merkezde, bölmeleri tam birim kare
+function toUnitSquares({ left, top, right, bottom, unitW, unitH }) {
+    const cx = (left + right) / 2;
+    const cy = (top + bottom) / 2;
+    const halfW = (unitW * pixelsPerUnit) / 2;
+    const halfH = (unitH * pixelsPerUnit) / 2;
+    return { left: cx - halfW, top: cy - halfH, right: cx + halfW, bottom: cy + halfH, unitW, unitH };
+}
 
-    if (isFail) {
-        mainColor = "#ff3232"; // Red
-    } else if (!isFrozen) {
-        // While holding/neutral, maybe use Blue or Green? Keeping matched logic
-        // But if universal hold, user doesn't know yet.
-        // Let's keep it Green for "Valid Shape" look, or Blue.
-        mainColor = "#32ff32";
-    }
+function drawShape({ left, top, right, bottom, unitW, unitH }, isFrozen, isFail) {
+    const mainColor = isFail ? COLOR_FAIL : COLOR_OK;
 
-    // B. Grid Lines (White)
+    // Birim bölmeler
     canvasCtx.beginPath();
     canvasCtx.strokeStyle = "rgba(255, 255, 255, 0.8)";
     canvasCtx.lineWidth = 2;
-
     for (let i = 0; i <= unitW; i++) {
-        let gx = left + i * PIXELS_PER_UNIT;
+        const gx = left + (i * (right - left)) / unitW;
         canvasCtx.moveTo(gx, top);
-        canvasCtx.lineTo(gx, snappedBottom);
+        canvasCtx.lineTo(gx, bottom);
     }
     for (let i = 0; i <= unitH; i++) {
-        let gy = top + i * PIXELS_PER_UNIT;
+        const gy = top + (i * (bottom - top)) / unitH;
         canvasCtx.moveTo(left, gy);
-        canvasCtx.lineTo(snappedRight, gy);
+        canvasCtx.lineTo(right, gy);
     }
     canvasCtx.stroke();
 
-    // C. Main Box
-    canvasCtx.save(); // Save check for shadow
-
+    // Dış çerçeve
+    canvasCtx.save();
+    canvasCtx.lineWidth = isFrozen ? 8 : 4;
     if (isFrozen) {
-        canvasCtx.lineWidth = 8; // Thicker line for success
         canvasCtx.shadowColor = mainColor;
-        canvasCtx.shadowBlur = 20; // Glow effect
-    } else {
-        canvasCtx.lineWidth = 4;
-        canvasCtx.shadowBlur = 0;
+        canvasCtx.shadowBlur = 20;
     }
-
     canvasCtx.strokeStyle = mainColor;
-    canvasCtx.strokeRect(left, top, snappedRight - left, snappedBottom - top);
-
-    canvasCtx.restore(); // Restore to avoid affecting other draws
+    canvasCtx.strokeRect(left, top, right - left, bottom - top);
+    canvasCtx.restore();
 }
 
-// ... existing updateStats ...
+// Sadece değer değişince DOM'a yaz (her karede yazmak gereksiz stil/yerleşim hesabı tetikliyordu)
 function updateStats(area, perim) {
-    elCurrentArea.innerText = area;
-    elCurrentPerim.innerText = perim;
+    if (area === shownArea && perim === shownPerim) return;
+    shownArea = area;
+    shownPerim = perim;
 
+    const { live } = level();
+    const show = (n) => (live || n === 0 ? n : "?");
+    elCurrentArea.innerText = show(area);
+    elCurrentPerim.innerText = show(perim);
+
+    // Usta seviyesinde yeşil vurgu da cevabı ele verir; orada kapalı
     const target = questions[qIndex];
-    if (area === target.area) boxUserArea.classList.add("active-match");
-    else boxUserArea.classList.remove("active-match");
-
-    if (perim === target.perimeter) boxUserPerim.classList.add("active-match");
-    else boxUserPerim.classList.remove("active-match");
+    boxUserArea.classList.toggle("active-match", live && area === target.area);
+    boxUserPerim.classList.toggle("active-match", live && perim === target.perimeter);
 }
-// ... existing updateUI ...
-function updateUI(q) {
+
+function setProgress(done, color) {
+    progressLine.style.width = `${(done / questions.length) * 100}%`;
+    progressLine.style.backgroundColor = color;
+}
+
+function buildLevelPips() {
+    elLevelPips.replaceChildren(...LEVELS.map(() => document.createElement("span")));
+}
+
+function updateUI() {
+    const lv = level();
+    const q = questions[qIndex];
+    elLevelName.innerText = `SEVİYE ${levelIndex + 1} · ${lv.name}`;
     elLevel.innerText = `GÖREV ${qIndex + 1} / ${questions.length}`;
-    elTargetArea.innerText = q.area;
-    elTargetPerim.innerText = q.perimeter;
+    elInstruction.innerText = lv.hint;
 
-    progressLine.style.width = `${((qIndex) / questions.length) * 100}%`;
-    progressLine.style.backgroundColor = (isSuccess) ? "#32ff32" : "#00d2ff";
+    targetAreaItem.classList.toggle("hidden", !lv.ask.area);
+    targetPerimItem.classList.toggle("hidden", !lv.ask.perimeter);
+    targetDivider.classList.toggle("hidden", !(lv.ask.area && lv.ask.perimeter));
+    if (lv.ask.area) elTargetArea.innerText = q.area;
+    if (lv.ask.perimeter) elTargetPerim.innerText = q.perimeter;
+
+    // Hedeflenmeyen ölçü altta soluk görünsün
+    boxUserArea.classList.toggle("dim", !lv.ask.area);
+    boxUserPerim.classList.toggle("dim", !lv.ask.perimeter);
+
+    [...elLevelPips.children].forEach((pip, i) => {
+        pip.className = i < levelIndex ? "done" : i === levelIndex ? "current" : "";
+    });
+
+    setProgress(qIndex, COLOR_TIP);
+    shownArea = shownPerim = -1; // yeni hedefe göre sayıları ve renkleri yeniden hesapla
+    updateStats(0, 0);
 }
 
-function triggerSuccess(unitW, unitH, left, top, snappedRight, snappedBottom, right, bottom) {
+let introTimer = null;
+function startLevel(i) {
+    levelIndex = i;
+    qIndex = 0;
+    questions = shuffle(level().pool()).slice(0, TASKS_PER_LEVEL);
+    resetTracking();
+    updateUI();
+
+    levelOverlay.querySelector(".level-kicker").innerText = `SEVİYE ${i + 1} / ${LEVELS.length}`;
+    levelOverlay.querySelector("h1").innerText = level().name;
+    levelOverlay.querySelector("p").innerText = level().hint;
+
+    inIntro = true;
+    levelOverlay.classList.remove("hidden");
+    requestAnimationFrame(() => levelOverlay.classList.add("visible"));
+    clearTimeout(introTimer);
+    introTimer = setTimeout(() => {
+        levelOverlay.classList.remove("visible");
+        setTimeout(() => levelOverlay.classList.add("hidden"), 300);
+        inIntro = false;
+        lastHandsSeen = performance.now();
+    }, LEVEL_INTRO_MS);
+}
+
+function triggerSuccess(shape) {
     if (isSuccess) return;
     isSuccess = true;
-
-    // Play success melody
     playSuccessSound();
 
-    frozenShape = {
-        left, top, right, bottom, unitW, unitH, snappedRight, snappedBottom
-    };
+    frozenShape = toUnitSquares(shape);
+    const lastTask = qIndex === questions.length - 1;
+    const lastLevel = levelIndex === LEVELS.length - 1;
+    if (lastTask && lastLevel) {
+        successTitle.innerText = "ŞAMPİYON!";
+        successSubtitle.innerText = "Bütün seviyeleri bitirdin!";
+        nextLabelEl.innerText = "Yeni oyun";
+    } else {
+        successTitle.innerText = PRAISE_MESSAGES[Math.floor(Math.random() * PRAISE_MESSAGES.length)];
+        successSubtitle.innerText = lastTask ? `Seviye ${levelIndex + 1} tamamlandı` : "Görev tamamlandı";
+        nextLabelEl.innerText = lastTask ? "Sonraki seviye" : "Sonraki görev";
+    }
 
-    const randomMsg = PRAISE_MESSAGES[Math.floor(Math.random() * PRAISE_MESSAGES.length)];
-    if (successTitle) successTitle.innerText = randomMsg;
-
+    clearOverlay();
     const label = document.createElement("div");
     label.className = "dimension-label";
-    label.innerText = `${unitW} x ${unitH}`;
-    label.style.left = (left + (snappedRight - left) / 2) + "px";
-    label.style.top = (top + (snappedBottom - top) / 2) + "px";
+    label.innerText = `${shape.unitW} x ${shape.unitH}`;
+    placeLabel(label, (shape.left + shape.right) / 2, (shape.top + shape.bottom) / 2);
     handUiOverlay.appendChild(label);
 
     successOverlay.classList.remove("hidden");
-    requestAnimationFrame(() => {
-        successOverlay.classList.add("visible");
-    });
+    requestAnimationFrame(() => successOverlay.classList.add("visible"));
 
-    progressLine.style.width = `${((qIndex + 1) / questions.length) * 100}%`;
-    progressLine.style.backgroundColor = "#32ff32";
+    setProgress(qIndex + 1, COLOR_OK);
 
-    let countdown = 5;
+    let countdown = SUCCESS_COUNTDOWN;
     timerValEl.innerText = countdown;
-
-    successTimer = setInterval(() => {
+    const successTimer = setInterval(() => {
         countdown--;
         timerValEl.innerText = countdown;
-        playTickSound(); // Play tick on countdown
+        playTickSound();
         if (countdown <= 0) {
             clearInterval(successTimer);
-            nextLevel();
+            nextTask();
         }
     }, 1000);
 }
 
-function nextLevel() {
+function nextTask() {
     isSuccess = false;
     frozenShape = null;
+    clearOverlay();
+    resetTracking();
     successOverlay.classList.remove("visible");
-    setTimeout(() => {
-        successOverlay.classList.add("hidden");
-    }, 300);
-
-    progressLine.style.backgroundColor = "#00d2ff";
+    setTimeout(() => successOverlay.classList.add("hidden"), 300);
 
     qIndex++;
-    if (qIndex >= questions.length) {
-        shuffleQuestions();
-        qIndex = 0;
+    if (qIndex < questions.length) {
+        updateUI();
+    } else {
+        // Seviye bitti: sonrakine geç; son seviyeden sonra yeni oyun
+        startLevel(levelIndex + 1 < LEVELS.length ? levelIndex + 1 : START_LEVEL);
     }
-
-    updateUI(questions[qIndex]);
-    updateStats(0, 0);
 }
 
-// Start
-createHandLandmarker();
+start();
