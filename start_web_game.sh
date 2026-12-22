@@ -2,13 +2,16 @@
 # Sihirli Matematik oyununu başlatır.
 #   ./start_web_game.sh            Linux/Raspberry Pi'de tam ekran kiosk modu
 #   ./start_web_game.sh --pencere  Kiosk yerine normal pencere (deneme için)
+#   ./start_web_game.sh --tani     Pencerede, el algılama bilgileri ekranda
 # Kiosk modundan çıkmak için: Alt+F4
 
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$SCRIPT_DIR" || { echo "Proje klasoru bulunamadi!"; exit 1; }
 
 KIOSK=1
-[[ "$1" == "--pencere" ]] && KIOSK=0
+SAYFA=""
+[[ "$1" == "--pencere" || "$1" == "--tani" ]] && KIOSK=0
+[[ "$1" == "--tani" ]] && SAYFA="?tani=1"
 
 echo "--- SIHIRLI MATEMATIK OYUNU BASLATILIYOR ---"
 
@@ -37,7 +40,7 @@ for _ in $(seq 1 25); do
     sleep 0.2
 done
 
-URL="http://localhost:$PORT/"
+URL="http://localhost:$PORT/$SAYFA"
 
 if [[ "$OSTYPE" == "linux-gnu"* ]]; then
     echo "Linux tespit edildi, Chromium baslatiliyor..."

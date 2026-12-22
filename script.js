@@ -11,6 +11,8 @@ const MP_SOURCES = [
     },
 ];
 
+const PARAMS = new URLSearchParams(location.search);
+
 // --- CONFIGURATION ---
 const REF_WIDTH = 1280;            // PIXELS_PER_UNIT bu genişliğe göre ayarlandı
 const BASE_PIXELS_PER_UNIT = 60;   // farklı kamera çözünürlüklerinde oranlanır
@@ -69,7 +71,7 @@ const LEVELS = [
 // Öğretmen için: index.html?seviye=3 → 3. seviyeden başla
 const START_LEVEL = Math.min(
     LEVELS.length - 1,
-    Math.max(0, (parseInt(new URLSearchParams(location.search).get("seviye"), 10) || 1) - 1)
+    Math.max(0, (parseInt(PARAMS.get("seviye"), 10) || 1) - 1)
 );
 
 const PRAISE_MESSAGES = ["HARİKA!", "MÜKEMMEL!", "DOĞRU YAPTIN!", "SÜPERSİN!", "TEBRİKLER!", "BRAVO!"];
@@ -118,7 +120,7 @@ function playTickSound() {
 }
 
 // Kiosk modunda (start_web_game.sh ?kiosk=1 ile açar) fare imlecini gizle
-if (new URLSearchParams(location.search).has("kiosk")) document.body.classList.add("kiosk");
+if (PARAMS.has("kiosk")) document.body.classList.add("kiosk");
 
 // Otomatik başlatmada ses askıda kalırsa ilk dokunuş/tıklamada aç
 window.addEventListener("pointerdown", initAudio, { passive: true });
@@ -160,6 +162,7 @@ const progressLine = document.querySelector(".progress-line");
 
 // --- STATE ---
 let handLandmarker = null;
+let delegate = "GPU";
 let lastFrameId = -1;
 let piFrame = 0;            // Pi kamera modülü kullanılıyorsa son karenin numarası, yoksa 0
 let results = null;
@@ -257,13 +260,64 @@ async function createHandLandmarker() {
         runningMode: "VIDEO",
         numHands: 2,
     });
+    delegate = chooseDelegate();
     try {
-        handLandmarker = await HandLandmarker.createFromOptions(vision, opts("GPU"));
+        handLandmarker = await HandLandmarker.createFromOptions(vision, opts(delegate));
     } catch (err) {
-        // Raspberry Pi gibi cihazlarda GPU delegesi başarısız olabilir
-        console.warn("GPU delegesi açılamadı, CPU'ya geçiliyor:", err);
-        handLandmarker = await HandLandmarker.createFromOptions(vision, opts("CPU"));
+        if (delegate === "CPU") throw err;
+        console.warn("GPU ile açılamadı, CPU'ya geçiliyor:", err);
+        delegate = "CPU";
+        handLandmarker = await HandLandmarker.createFromOptions(vision, opts(delegate));
     }
+    console.info(`El modeli: ${delegate}, ekran kartı: ${gpuName()}`);
+}
+
+function gpuName() {
+    const gl = document.createElement("canvas").getContext("webgl2");
+    if (!gl) return "WebGL yok";
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    const name = gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return name;
+}
+
+// Raspberry Pi'nin ekran kartında (V3D) model hatasız başlasa da el bulamayabiliyor; orada CPU kullan.
+// ?islemci=gpu ya da ?islemci=cpu ile elle seçilebilir.
+function chooseDelegate() {
+    const wanted = PARAMS.get("islemci")?.toUpperCase();
+    if (wanted === "GPU" || wanted === "CPU") return wanted;
+    return /V3D|VideoCore|Broadcom/i.test(gpuName()) ? "CPU" : "GPU";
+}
+
+// --- Tanı modu (?tani=1): el algılama neden çalışmıyor sorusunu ekranda yanıtlar ---
+const diag = { frames: 0, withHands: 0, ms: 0, since: 0, error: "" };
+let diagEl = null;
+
+function startDiagnostics() {
+    diagEl = document.createElement("pre");
+    diagEl.id = "tani";
+    viewport.appendChild(diagEl);
+    const gpu = gpuName();
+    diag.since = performance.now();
+    setInterval(() => {
+        const now = performance.now();
+        const n = diag.frames;
+        diagEl.textContent = [
+            `İşlemci  : ${delegate}   (değiştir: C = CPU, G = GPU)`,
+            `Kart     : ${gpu}`,
+            `Görüntü  : ${canvasElement.width}x${canvasElement.height}`,
+            `Hız      : ${(n / ((now - diag.since) / 1000)).toFixed(1)} kare/sn, ${n ? (diag.ms / n).toFixed(0) : "-"} ms`,
+            `El       : ${results?.landmarks?.length ?? 0}   (son saniyede ${diag.withHands}/${n} karede)`,
+            `Hata     : ${diag.error || "yok"}`,
+        ].join("\n");
+        Object.assign(diag, { frames: 0, withHands: 0, ms: 0, since: now });
+    }, 1000);
+    window.addEventListener("keydown", (e) => {
+        const choice = { c: "cpu", g: "gpu" }[e.key.toLowerCase()];
+        if (!choice) return;
+        PARAMS.set("islemci", choice);
+        location.search = PARAMS;
+    });
 }
 
 // Kamerayı açar ve ilk kare gelene kadar bekler; kare gelmezse kamerayı bırakıp hata verir
@@ -440,17 +494,36 @@ async function start() {
     loadingScreen.style.opacity = 0;
     setTimeout(() => loadingScreen.classList.add("hidden"), 500);
     startLevel(START_LEVEL);
+    if (PARAMS.has("tani")) startDiagnostics();
 
     requestAnimationFrame(predictWebcam);
 }
 
 // --- GAME LOOP ---
+let detectFailures = 0;
+function detectHands(now) {
+    const t0 = performance.now();
+    try {
+        results = handLandmarker.detectForVideo(piFrame ? piCanvas : video, now);
+        detectFailures = 0;
+    } catch (err) {
+        // Tek karelik hata oyunu durdurmasın; sürerse sessiz kalma
+        results = null;
+        diag.error = String(err?.message || err).slice(0, 200);
+        if (++detectFailures === 1) console.error("El algılama hatası:", err);
+        if (detectFailures === 60) showError("El algılama çalışmıyor", diag.error);
+    }
+    diag.frames++;
+    diag.ms += performance.now() - t0;
+    if (results?.landmarks?.length) diag.withHands++;
+}
+
 function predictWebcam(now) {
     // Yalnızca yeni kare geldiyse modeli çalıştır
     const frameId = piFrame || video.currentTime;
     if (frameId !== lastFrameId) {
         lastFrameId = frameId;
-        results = handLandmarker.detectForVideo(piFrame ? piCanvas : video, now);
+        detectHands(now);
     }
 
     canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);

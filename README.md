@@ -39,6 +39,7 @@ Sonra Pi'yi yeniden başlatın. Kiosk'tan çıkmak için **Alt+F4**.
 ```bash
 ./start_web_game.sh            # tam ekran kiosk
 ./start_web_game.sh --pencere  # normal pencere (deneme için)
+./start_web_game.sh --tani     # el algılama bilgileri ekranda
 ```
 
 Mac'te varsayılan tarayıcıda açılır.
@@ -64,6 +65,7 @@ görürseniz kamerayı kullanan başka bir program ya da servis olup olmadığı
 
 ## Sorun giderme
 
+- **Kamera görüntüsü var ama parmaklarda mavi nokta yok**: `./start_web_game.sh --tani` ile açın; el sayısı, hız ve hata ekranda görünür. C ve G tuşları modeli işlemci (CPU) ya da ekran kartı (GPU) ile çalıştırır.
 - **"Yapay zekâ modeli yüklenemedi"**: Çevrimdışı dosyalar yok ve internet de yok. İnternete bağlanıp `python3 cevrimdisi_hazirla.py` çalıştırın.
 - **Açılışta oyun başlamıyor**: Masaüstü ortamı XDG otomatik başlatmayı desteklemiyor olabilir. `~/.config/labwc/autostart` (yeni Pi OS) dosyasına şu satırı ekleyin: `/bin/bash /oyunun/yolu/start_web_game.sh &`
 - **Ekran bir süre sonra kararıyor**: Pi OS'te `sudo raspi-config` → Display Options → Screen Blanking → Kapalı.
