@@ -29,7 +29,7 @@ cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Sihirli Matematik
-Comment=Alan ve cevre oyunu (kiosk)
+Comment=Kamerayla oynanan matematik oyunlari (kiosk)
 Exec=/bin/bash "$SCRIPT_DIR/start_web_game.sh"
 X-GNOME-Autostart-enabled=true
 EOF

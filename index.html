@@ -5,114 +5,56 @@
     <meta charset="UTF-8">
     <meta name="google" content="notranslate">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sihirli Matematik - Dikdörtgen Oyunu</title>
-    <!-- Yazı tipi: önce yerel kopya (cevrimdisi_hazirla.py), yoksa Google Fonts.
-         Google bağlantısı sayfayı bekletmesin diye engellemeden (media=print hilesiyle) yükleniyor. -->
-    <link rel="stylesheet" href="vendor/fonts/outfit.css">
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800&display=swap"
-        media="print" onload="this.media='all'">
-    <link rel="stylesheet" href="style.css">
+    <title>Sihirli Matematik</title>
+    <link rel="stylesheet" href="oyunlar.css">
 </head>
 
-<body>
+<body data-ekran="yukleniyor">
+    <video id="webcam" autoplay playsinline muted></video>
+    <!-- Elin arandığı kamera karesi; oyun bunun üstüne çizilir -->
+    <canvas id="kare"></canvas>
 
-    <!-- Loading Screen -->
-    <div id="loading-screen">
-        <div class="loader-content">
-            <div class="spinner" id="loading-spinner"></div>
-            <h2 id="loading-text">Sistem Başlatılıyor...</h2>
-            <p id="loading-subtext">Kamera ve Yapay Zeka Hazırlanıyor</p>
-            <button id="start-button" class="hidden">🎮 OYUNU BAŞLAT</button>
+    <!-- Oyun seçme ekranı: kartları oyunlar.js doldurur -->
+    <main id="menu">
+        <header>
+            <h1>Sihirli<br>Matematik</h1>
+            <p>Bir oyunun üstünde parmağını tut.</p>
+        </header>
+    </main>
+
+    <section id="serit">
+        <div class="etiket">
+            <b id="oyun-adi"></b>
+            <span id="seviye-adi"></span>
+            <div id="adimlar" aria-hidden="true"></div>
         </div>
-    </div>
-
-    <!-- Game Container -->
-    <div id="game-container">
-        <!-- Instruction Banner -->
-        <div id="instruction-banner">
-            <span class="instruction-icon">👆👆</span>
-            <span class="instruction-message">İki işaret parmağını kameraya uzat ve sağ üstte istenilen özellikteki
-                dikdörtgeni oluştur</span>
+        <div class="soru">
+            <span id="soru-ust"></span>
+            <strong id="soru"></strong>
         </div>
-
-        <!-- Top Panel (HUD) -->
-        <div id="top-panel">
-            <div class="panel-content">
-                <div class="task-info">
-                    <div class="level-row">
-                        <span id="level-name">SEVİYE 1 · ALAN</span>
-                        <div id="level-pips" aria-hidden="true"></div>
-                        <span id="level-indicator">GÖREV 1 / 3</span>
-                    </div>
-                    <span id="instruction-text">İki işaret parmağınla dikdörtgen oluştur.</span>
-                </div>
-                <div class="target-display">
-                    <div class="target-item neon-blue" id="target-area-item">
-                        <span class="label">HEDEF ALAN</span>
-                        <span class="value" id="target-area">0</span>
-                    </div>
-                    <div class="divider" id="target-divider"></div>
-                    <div class="target-item neon-blue" id="target-perim-item">
-                        <span class="label">HEDEF ÇEVRE</span>
-                        <span class="value" id="target-perimeter">0</span>
-                    </div>
-                </div>
-            </div>
-            <div class="progress-line"></div>
+        <div class="cevap">
+            <span>Senin cevabın</span>
+            <b id="cevap"></b>
         </div>
+    </section>
+    <button id="menuye-don" type="button">‹ Menü</button>
+    <div id="not" role="status"></div>
 
-        <!-- Main Viewport -->
-        <div id="viewport">
-            <video id="webcam" autoplay playsinline muted></video>
-            <!-- Ekranda görünen kamera karesi (elin arandığı kare) -->
-            <canvas id="camera_frame"></canvas>
-            <canvas id="output_canvas"></canvas>
+    <canvas id="cizim"></canvas>
 
-            <!-- Dynamic Hand Overlay UI (Floating Labels) -->
-            <div id="hand-ui-overlay"></div>
+    <!-- Seviye tanıtımı, doğru cevap ve oyun sonu aynı kâğıdı kullanır -->
+    <section id="kagit"><div class="kagit-ic"></div></section>
 
-            <!-- Level Intro Overlay -->
-            <div id="level-overlay" class="hidden">
-                <div class="level-content">
-                    <span class="level-kicker">SEVİYE 1 / 4</span>
-                    <h1>ALAN</h1>
-                    <p></p>
-                </div>
-            </div>
-
-            <!-- Success Overlay -->
-            <div id="success-overlay" class="hidden">
-                <div class="success-content">
-                    <h1>HARİKA!</h1>
-                    <p>Görev tamamlandı</p>
-                    <div class="next-timer"><span id="next-label">Sonraki görev</span>: <span id="timer-val">5</span></div>
-                </div>
-            </div>
+    <section id="yukleme">
+        <div>
+            <h2 id="yukleme-baslik">Hazırlanıyor…</h2>
+            <p id="yukleme-alt">El takibi yükleniyor</p>
+            <div class="cizgi"></div>
         </div>
+    </section>
 
-        <!-- Bottom Panel (Stats) -->
-        <div id="bottom-panel">
-            <div class="panel-header-line"></div>
-            <div class="panel-content">
-                <div class="user-stats-label">SENİN YAPTIĞIN:</div>
-                <div class="user-stats">
-                    <div class="stat-item" id="user-area-box">
-                        <span class="label">ALAN</span>
-                        <span class="value" id="current-area">0</span>
-                    </div>
-                    <div class="stat-separator">|</div>
-                    <div class="stat-item" id="user-perimeter-box">
-                        <span class="label">ÇEVRE</span>
-                        <span class="value" id="current-perimeter">0</span>
-                    </div>
-                </div>
-                <div class="credits">Bu uygulama FRC #6459 ve FTC #24230 takımlarının desteğiyle yapılmıştır</div>
-            </div>
-        </div>
-    </div>
-
-    <!-- MediaPipe, script.js içinden yükleniyor (yerel kopya varsa o, yoksa CDN) -->
-    <script type="module" src="script.js" onerror="document.getElementById('loading-text').innerText='Oyun dosyaları yüklenemedi'"></script>
+    <script type="module" src="oyunlar.js"
+        onerror="document.getElementById('yukleme-baslik').innerText='Oyun dosyaları yüklenemedi'"></script>
 </body>
 
 </html>
