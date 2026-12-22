@@ -612,11 +612,8 @@ function processGameLogic(landmarks, now) {
     const area = unitW * unitH;
     const perim = 2 * (unitW + unitH);
 
-    const shape = {
-        left, top, unitW, unitH,
-        snappedRight: left + unitW * pixelsPerUnit,
-        snappedBottom: top + unitH * pixelsPerUnit,
-    };
+    // Köşeler parmak uçlarında kalır; bölmeler aradaki alana eşit dağıtılır
+    const shape = { left, top, right, bottom, unitW, unitH };
 
     const changed = unitW !== prevUnitW || unitH !== prevUnitH;
     prevUnitW = unitW;
@@ -635,7 +632,7 @@ function processGameLogic(landmarks, now) {
 
     if (holdStartTime === null) holdStartTime = now;
     const progress = Math.min((now - holdStartTime) / HOLD_DURATION, 1);
-    drawHoldProgress(left + (shape.snappedRight - left) / 2, top - 40, progress);
+    drawHoldProgress(left + (right - left) / 2, top - 40, progress);
 
     if (progress < 1) return;
 
@@ -662,7 +659,7 @@ function triggerFail(shape, now) {
     const label = document.createElement("div");
     label.className = "fail-label";
     label.innerText = "YANLIŞ";
-    placeLabel(label, (shape.left + shape.snappedRight) / 2, (shape.top + shape.snappedBottom) / 2);
+    placeLabel(label, (shape.left + shape.right) / 2, (shape.top + shape.bottom) / 2);
     viewport.appendChild(label);
 
     clearTimeout(failLabelTimer);
@@ -694,22 +691,31 @@ function drawHoldProgress(cx, cy, progress) {
     canvasCtx.fillText("TUT", cx, cy);
 }
 
-function drawShape({ left, top, unitW, unitH, snappedRight, snappedBottom }, isFrozen, isFail) {
+// Doğru cevapta gösterilen şekil: aynı merkezde, bölmeleri tam birim kare
+function toUnitSquares({ left, top, right, bottom, unitW, unitH }) {
+    const cx = (left + right) / 2;
+    const cy = (top + bottom) / 2;
+    const halfW = (unitW * pixelsPerUnit) / 2;
+    const halfH = (unitH * pixelsPerUnit) / 2;
+    return { left: cx - halfW, top: cy - halfH, right: cx + halfW, bottom: cy + halfH, unitW, unitH };
+}
+
+function drawShape({ left, top, right, bottom, unitW, unitH }, isFrozen, isFail) {
     const mainColor = isFail ? COLOR_FAIL : COLOR_OK;
 
-    // Birim kareler
+    // Birim bölmeler
     canvasCtx.beginPath();
     canvasCtx.strokeStyle = "rgba(255, 255, 255, 0.8)";
     canvasCtx.lineWidth = 2;
     for (let i = 0; i <= unitW; i++) {
-        const gx = left + i * pixelsPerUnit;
+        const gx = left + (i * (right - left)) / unitW;
         canvasCtx.moveTo(gx, top);
-        canvasCtx.lineTo(gx, snappedBottom);
+        canvasCtx.lineTo(gx, bottom);
     }
     for (let i = 0; i <= unitH; i++) {
-        const gy = top + i * pixelsPerUnit;
+        const gy = top + (i * (bottom - top)) / unitH;
         canvasCtx.moveTo(left, gy);
-        canvasCtx.lineTo(snappedRight, gy);
+        canvasCtx.lineTo(right, gy);
     }
     canvasCtx.stroke();
 
@@ -721,7 +727,7 @@ function drawShape({ left, top, unitW, unitH, snappedRight, snappedBottom }, isF
         canvasCtx.shadowBlur = 20;
     }
     canvasCtx.strokeStyle = mainColor;
-    canvasCtx.strokeRect(left, top, snappedRight - left, snappedBottom - top);
+    canvasCtx.strokeRect(left, top, right - left, bottom - top);
     canvasCtx.restore();
 }
 
@@ -806,7 +812,7 @@ function triggerSuccess(shape) {
     isSuccess = true;
     playSuccessSound();
 
-    frozenShape = shape;
+    frozenShape = toUnitSquares(shape);
     const lastTask = qIndex === questions.length - 1;
     const lastLevel = levelIndex === LEVELS.length - 1;
     if (lastTask && lastLevel) {
@@ -823,7 +829,7 @@ function triggerSuccess(shape) {
     const label = document.createElement("div");
     label.className = "dimension-label";
     label.innerText = `${shape.unitW} x ${shape.unitH}`;
-    placeLabel(label, (shape.left + shape.snappedRight) / 2, (shape.top + shape.snappedBottom) / 2);
+    placeLabel(label, (shape.left + shape.right) / 2, (shape.top + shape.bottom) / 2);
     handUiOverlay.appendChild(label);
 
     successOverlay.classList.remove("hidden");
