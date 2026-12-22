@@ -20,7 +20,7 @@ import re
 import sys
 import urllib.request
 
-MP_VERSION = "0.10.0"  # script.js içindeki sürümle aynı olmalı
+MP_VERSION = "0.10.0"  # kamera.js içindeki sürümle aynı olmalı
 PKG = f"@mediapipe/tasks-vision@{MP_VERSION}"
 CDN = os.environ.get("CDN_BASE", "https://cdn.jsdelivr.net/npm")
 DATA_API = os.environ.get("DATA_API_BASE", "https://data.jsdelivr.com/v1")

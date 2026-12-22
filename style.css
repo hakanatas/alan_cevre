@@ -509,6 +509,24 @@ body {
     visibility: hidden;
 }
 
+/* Menüye dönüş alanı: parmak üstünde durdukça dolar */
+#menu-zone {
+    position: absolute;
+    left: 24px;
+    top: 24px;
+    padding: 18px 26px;
+    font-size: 1.3rem;
+    font-weight: 800;
+    color: #fff;
+    border: 2px solid var(--neon-orange);
+    border-radius: 12px;
+    background:
+        linear-gradient(90deg, var(--neon-orange) var(--dolu, 0%), transparent 0),
+        rgba(0, 0, 0, 0.7);
+    z-index: 26;
+    cursor: pointer;
+}
+
 /* Tanı modu (?tani=1) */
 #tani {
     position: absolute;

@@ -1,9 +1,27 @@
-# Sihirli Matematik — Alan ve Çevre Oyunu
+# Sihirli Matematik — kamerayla oynanan 5. sınıf oyunları
 
-İki işaret parmağıyla kameraya dikdörtgen çizip istenen alan ve çevreyi bulma oyunu.
-Tarayıcıda çalışır; el takibi MediaPipe ile cihazın kendisinde yapılır.
+Çocuklar ellerini kameraya göstererek oynar; klavye ve fare gerekmez.
+Tarayıcıda çalışır; el takibi MediaPipe ile cihazın kendisinde yapılır, görüntü dışarı gönderilmez.
 
-## Seviyeler
+## Oyunlar
+
+| Oyun | Konu | Nasıl oynanır |
+|---|---|---|
+| Alan ve Çevre | Dikdörtgenin alanı ve çevresi | İki işaret parmağı dikdörtgenin köşeleri olur |
+| Açı Ustası | Açı çeşitleri, iletki, açı tahmini | İki işaret parmağı açının kolları olur |
+| Kesir Yolu | Kesir, denk kesir, tam sayılı kesir, ondalık ve yüzde | Sayı doğrusunda yer parmakla gösterilir |
+| Balon Çifti | Zihinden toplama, çıkarma, çarpma, bölme | İki balon aynı anda iki parmakla tutulur |
+| Parmak Hesabı | Basamaklar, eksik sayı, işlem sırası, kare ve kalan | Cevap 1–10 parmak kaldırılarak gösterilir |
+
+- Menüde bir oyunun üstünde parmağı 1,5 saniye tutmak oyunu açar. Oyundan çıkmak için parmak sol üstteki **Menü** üstünde tutulur.
+- Cevap sabit tutulunca halka dolar ve kontrol edilir (balonda 1,8, ötekilerde 2,5 saniye). Soru için süre sınırı yoktur.
+- Yeni oyunlarda yanlış cevapta ne yapıldığı söylenir, ikinci yanlıştan sonra ipucu çıkar. Sonda ilk denemede doğru sayısı yıldızla gösterilir.
+- 90 saniye el görünmezse menüye dönülür.
+- Belirli bir oyun ve seviyeyi açmak için: `http://localhost:8000/?oyun=kesir&seviye=2` (`aci`, `kesir`, `balon`, `parmak`).
+
+Yeni oyunların soruları ve tutma süresi (`tut`) `oyunlar/` klasöründeki kendi dosyalarında, ortak süreler `oyunlar.js` başındadır.
+
+## Alan ve Çevre seviyeleri
 
 Oyun kendiliğinden ilerler; her seviyede 3 görev vardır ve görevler her seferinde karışık gelir.
 
@@ -16,8 +34,8 @@ Oyun kendiliğinden ilerler; her seviyede 3 görev vardır ve görevler her sefe
 
 - 4. seviye bitince oyun 1. seviyeden yeniden başlar.
 - Şekil 2,5 saniye sabit tutulunca cevap kontrol edilir (`HOLD_DURATION`); soru için süre sınırı yoktur.
-- 90 saniye kameraya el gösterilmezse yeni oyuncu var sayılır ve oyun başa döner.
-- Belirli bir seviyeden başlatmak için adresin sonuna `?seviye=3` ekleyin (ör. `http://localhost:8000/?seviye=3`).
+- 90 saniye kameraya el gösterilmezse yeni oyuncu var sayılır: menüden açıldıysa menüye, doğrudan açıldıysa oyunun başına dönülür.
+- Belirli bir seviyeden başlatmak için `http://localhost:8000/alan.html?seviye=3` adresini açın.
 - Görev sayısı, süreler ve seviyeler `script.js` başındaki `TASKS_PER_LEVEL`, `IDLE_RESET_MS` ve `LEVELS` ile değiştirilebilir.
 
 ## Raspberry Pi kiosk kurulumu (bir kez)
@@ -49,7 +67,11 @@ Mac'te varsayılan tarayıcıda açılır.
 
 | Dosya | Görevi |
 |---|---|
-| `index.html`, `script.js`, `style.css` | Oyun |
+| `index.html`, `oyunlar.js`, `oyunlar.css` | Oyun menüsü ve yeni oyunların ortak kabuğu |
+| `oyunlar/` | Yeni oyunların her biri (sorular, çizim, cevap okuma) |
+| `alan.html`, `script.js`, `style.css` | Alan ve Çevre oyunu |
+| `kamera.js` | Ortak kamera, el takibi ve ses |
+| `fonts/` | Menü ve yeni oyunların yazı tipleri (açık lisanslı, çevrimdışı) |
 | `hand_landmarker.task` | El takibi modeli (yerel) |
 | `cevrimdisi_hazirla.py` | Çevrimdışı dosyaları indirir, bütünlüğünü doğrular |
 | `sunucu.py` | Yerel web sunucusu (yalnızca bu bilgisayardan erişilir) |
