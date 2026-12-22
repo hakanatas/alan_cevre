@@ -16,7 +16,7 @@ const REF_WIDTH = 1280;            // PIXELS_PER_UNIT bu genişliğe göre ayarl
 const BASE_PIXELS_PER_UNIT = 60;   // farklı kamera çözünürlüklerinde oranlanır
 const HOLD_DURATION = 1000;        // ms: şekil bu süre sabit kalınca kontrol edilir
 const FAIL_FEEDBACK_MS = 2000;
-const FRAME_TIMEOUT_MS = 10000;    // kamera açıldıktan sonra ilk kare için en uzun bekleme
+const FRAME_TIMEOUT_MS = 6000;     // kamera açıldıktan sonra ilk kare için en uzun bekleme
 const SLOW_CAMERA_MS = 5000;       // bu süreden sonra ekranda neyin beklendiği yazılır
 const SUCCESS_COUNTDOWN = 5;
 const SMOOTHING = 0.5;             // 0 = yumuşatma yok, 1'e yaklaştıkça daha yavaş/sakin
@@ -290,6 +290,31 @@ async function openCamera(videoConstraints) {
     }
 }
 
+// Raspberry Pi'de görüntü vermeyen video aygıtları da kamera gibi listelenebilir;
+// görüntü veren ilk kamerayı bulana kadar sırayla dene
+async function openWorkingCamera() {
+    const size = { width: { ideal: 1280 }, height: { ideal: 720 } };
+    let firstError;
+    try {
+        return await openCamera(size);
+    } catch (err) {
+        if (err.name === "NotAllowedError" || err.name === "NotFoundError") throw err;
+        firstError = err;
+    }
+
+    const cameras = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+    console.warn("İlk kamera açılamadı:", firstError, "Bulunanlar:", cameras.map((c) => c.label));
+    for (const { deviceId, label } of cameras) {
+        // Çözünürlük istenmiyor: bazı kameralar yalnızca kendi ayarında görüntü verir
+        try {
+            return await openCamera({ deviceId: { exact: deviceId } });
+        } catch (err) {
+            console.warn(`${label} açılamadı:`, err);
+        }
+    }
+    throw firstError;
+}
+
 async function enableCam() {
     if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("Bu tarayıcı kamera erişimini desteklemiyor.");
@@ -305,14 +330,7 @@ async function enableCam() {
     }, SLOW_CAMERA_MS);
 
     try {
-        try {
-            await openCamera({ width: { ideal: 1280 }, height: { ideal: 720 } });
-        } catch (err) {
-            if (err.name === "NotAllowedError" || err.name === "NotFoundError") throw err;
-            // Bazı kameralar istenen çözünürlükte görüntü vermez; kameranın kendi ayarıyla dene
-            console.warn("1280x720 ile açılamadı, varsayılan ayar deneniyor:", err);
-            await openCamera(true);
-        }
+        await openWorkingCamera();
     } finally {
         clearTimeout(slowTimer);
     }
