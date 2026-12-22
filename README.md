@@ -55,6 +55,15 @@ Mac'te varsayılan tarayıcıda açılır.
 | `kiosk_kur.sh` | Kiosk kurulumu / `--kaldir` ile kaldırma |
 | `main.py` | Eski OpenCV (masaüstü) sürümü |
 
+## Raspberry Pi kamera modülü (şerit kablolu)
+
+USB kamerada gerekmez. Kamera modülünde bir kez:
+
+```bash
+sudo apt install -y pipewire wireplumber libspa-0.2-libcamera xdg-desktop-portal xdg-desktop-portal-gtk
+sudo reboot
+```
+
 ## Sorun giderme
 
 - **"Yapay zekâ modeli yüklenemedi"**: Çevrimdışı dosyalar yok ve internet de yok. İnternete bağlanıp `python3 cevrimdisi_hazirla.py` çalıştırın.

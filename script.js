@@ -16,6 +16,8 @@ const REF_WIDTH = 1280;            // PIXELS_PER_UNIT bu genişliğe göre ayarl
 const BASE_PIXELS_PER_UNIT = 60;   // farklı kamera çözünürlüklerinde oranlanır
 const HOLD_DURATION = 1000;        // ms: şekil bu süre sabit kalınca kontrol edilir
 const FAIL_FEEDBACK_MS = 2000;
+const FRAME_TIMEOUT_MS = 10000;    // kamera açıldıktan sonra ilk kare için en uzun bekleme
+const SLOW_CAMERA_MS = 5000;       // bu süreden sonra ekranda neyin beklendiği yazılır
 const SUCCESS_COUNTDOWN = 5;
 const SMOOTHING = 0.5;             // 0 = yumuşatma yok, 1'e yaklaştıkça daha yavaş/sakin
 const HYSTERESIS = 0.15;           // birim sınırında titremeyi önleyen ölü bölge
@@ -261,16 +263,59 @@ async function createHandLandmarker() {
     }
 }
 
+// Kamerayı açar ve ilk kare gelene kadar bekler; kare gelmezse kamerayı bırakıp hata verir
+async function openCamera(videoConstraints) {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+    const label = stream.getVideoTracks()[0]?.label || "adsız kamera";
+    console.info(`Kamera: ${label}`);
+    loadingSubtext.innerText = `Görüntü bekleniyor: ${label}`;
+
+    let timer;
+    try {
+        await new Promise((resolve, reject) => {
+            video.addEventListener("loadeddata", resolve, { once: true });
+            timer = setTimeout(() => {
+                const err = new Error(label);
+                err.name = "NoFramesError";
+                reject(err);
+            }, FRAME_TIMEOUT_MS);
+            video.srcObject = stream;
+        });
+    } catch (err) {
+        stream.getTracks().forEach((t) => t.stop());
+        video.srcObject = null;
+        throw err;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function enableCam() {
     if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("Bu tarayıcı kamera erişimini desteklemiyor.");
     }
-    const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-    });
-    video.srcObject = stream;
-    await new Promise((resolve) => video.addEventListener("loadeddata", resolve, { once: true }));
+
+    // Tarayıcı izin sorusu ya da kamera sistemi yanıt vermezse ekranda nedenini söyle
+    const slowTimer = setTimeout(async () => {
+        const perm = await navigator.permissions?.query({ name: "camera" }).catch(() => null);
+        if (video.srcObject) return;
+        loadingSubtext.innerText = perm?.state === "prompt"
+            ? "Kamera izni bekleniyor: açılan pencerede \"İzin ver\" seçin"
+            : "Kamera sistemi yanıt vermiyor, bekleniyor...";
+    }, SLOW_CAMERA_MS);
+
+    try {
+        try {
+            await openCamera({ width: { ideal: 1280 }, height: { ideal: 720 } });
+        } catch (err) {
+            if (err.name === "NotAllowedError" || err.name === "NotFoundError") throw err;
+            // Bazı kameralar istenen çözünürlükte görüntü vermez; kameranın kendi ayarıyla dene
+            console.warn("1280x720 ile açılamadı, varsayılan ayar deneniyor:", err);
+            await openCamera(true);
+        }
+    } finally {
+        clearTimeout(slowTimer);
+    }
 
     // Canvas boyutu bir kez ayarlanır (eskiden her karede ayarlanıyor, tampon her karede yeniden oluşuyordu)
     canvasElement.width = video.videoWidth;
@@ -298,11 +343,13 @@ async function start() {
         await enableCam();
     } catch (err) {
         console.error(err);
-        const denied = err?.name === "NotAllowedError";
-        showError(
-            denied ? "Kamera izni verilmedi" : "Kamera açılamadı",
-            denied ? "Tarayıcıdan kamera iznini verip sayfayı yenileyin." : "Kameranın takılı olduğundan emin olun."
-        );
+        const messages = {
+            NotAllowedError: ["Kamera izni verilmedi", "Tarayıcıdan kamera iznini verip sayfayı yenileyin."],
+            NoFramesError: ["Kameradan görüntü gelmiyor", `Seçilen kamera: ${err.message}`],
+        };
+        const [title, detail] = messages[err?.name] ||
+            ["Kamera açılamadı", `Kameranın takılı olduğundan emin olun. (${err?.name}: ${err?.message})`];
+        showError(title, detail);
         return;
     }
 

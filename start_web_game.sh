@@ -17,9 +17,12 @@ if [[ ! -f vendor/mediapipe/vision_bundle.js ]]; then
     echo "       Internetsiz calismasi icin bir kez: python3 cevrimdisi_hazirla.py"
 fi
 
-# Bos port bul (lsof yoksa 8000 kullanilir)
+# Bos port bul. Dolu portu fark etmezsek tarayici oradaki baska (or. eski) oyunu acar.
+port_dolu() {
+    python3 -c "import socket,sys; s=socket.socket(); s.settimeout(1); sys.exit(s.connect_ex(('127.0.0.1', $1)))"
+}
 PORT=8000
-while command -v lsof >/dev/null 2>&1 && lsof -i :$PORT >/dev/null 2>&1; do
+while port_dolu $PORT; do
     echo "Port $PORT dolu, bir sonraki deneniyor..."
     ((PORT++))
 done
@@ -51,10 +54,16 @@ if [[ "$OSTYPE" == "linux-gnu"* ]]; then
         --noerrdialogs
         --disable-infobars
         --disable-session-crashed-bubble
-        --disable-translate
+        --disable-features=Translate
         --no-first-run
         --password-store=basic
     )
+
+    # Raspberry Pi kamera modulu (serit kablolu) Chromium'a PipeWire uzerinden ulasir.
+    # Paket yalnizca bu kamera icin kurulur; USB kamerada bu ayara gerek yok.
+    if dpkg -s libspa-0.2-libcamera >/dev/null 2>&1; then
+        FLAGS+=(--enable-features=WebRtcPipeWireCamera)
+    fi
 
     if [[ $KIOSK -eq 1 ]]; then
         # Ekran koruyucu / ekran kararmasini kapat (X11; Wayland'de komut yoksa sessizce gecer)
