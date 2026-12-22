@@ -257,7 +257,7 @@ body {
 }
 
 #webcam,
-#pi_camera,
+#camera_frame,
 #output_canvas {
     position: absolute;
     /* We will control size via JS to maintain aspect ratio cover */
@@ -266,7 +266,7 @@ body {
 }
 
 #webcam,
-#pi_camera {
+#camera_frame {
     transform: scaleX(-1);
     /* Mirror effect */
 }
@@ -502,6 +502,11 @@ body {
 .level-content p {
     font-size: 1.5rem;
     color: var(--text-white);
+}
+
+/* Canlı video yalnızca kaynak; ekranda #camera_frame görünür */
+#webcam {
+    visibility: hidden;
 }
 
 /* Tanı modu (?tani=1) */

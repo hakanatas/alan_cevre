@@ -16,18 +16,19 @@ const PARAMS = new URLSearchParams(location.search);
 // --- CONFIGURATION ---
 const REF_WIDTH = 1280;            // PIXELS_PER_UNIT bu genişliğe göre ayarlandı
 const BASE_PIXELS_PER_UNIT = 60;   // farklı kamera çözünürlüklerinde oranlanır
-const HOLD_DURATION = 1000;        // ms: şekil bu süre sabit kalınca kontrol edilir
+const HOLD_DURATION = 2500;        // ms: şekil bu süre sabit kalınca kontrol edilir (düşünme payı)
 const FAIL_FEEDBACK_MS = 2000;
 const FRAME_TIMEOUT_MS = 6000;     // kamera açıldıktan sonra ilk kare için en uzun bekleme
 const SLOW_CAMERA_MS = 5000;       // bu süreden sonra ekranda neyin beklendiği yazılır
 const SUCCESS_COUNTDOWN = 5;
 const SMOOTHING = 0.5;             // 0 = yumuşatma yok, 1'e yaklaştıkça daha yavaş/sakin
+const TIP_EXTEND = 0.2;            // modelin uç noktası tırnağın ortasında kalır; parmak yönünde bu oranda uzat
 const HYSTERESIS = 0.15;           // birim sınırında titremeyi önleyen ölü bölge
 const LOCAL_MODEL = "hand_landmarker.task"; // repodaki model: çevrimdışı çalışır, 7.8 MB indirme yok
 
 const TASKS_PER_LEVEL = 3;
 const LEVEL_INTRO_MS = 3500;
-const IDLE_RESET_MS = 30000;       // bu süre el görünmezse yeni oyuncu var sayılır, 1. seviyeye dönülür
+const IDLE_RESET_MS = 90000;       // bu süre el görünmezse yeni oyuncu var sayılır, 1. seviyeye dönülür
 
 // Ekrana ve kollara sığan dikdörtgenler: kenarlar 2–5 birim
 const RECTS = [];
@@ -129,8 +130,10 @@ window.addEventListener("keydown", initAudio);
 // --- DOM ---
 const $ = (id) => document.getElementById(id);
 const video = $("webcam");
-const piCanvas = $("pi_camera");
-const piCtx = piCanvas.getContext("2d", { alpha: false });
+// Ekranda görünen kamera karesi. Canlı video yerine, elin arandığı karenin kendisi gösterilir;
+// böylece noktalar hesaplama sürerken hareket eden parmağın gerisinde kalmaz.
+const frameCanvas = $("camera_frame");
+const frameCtx = frameCanvas.getContext("2d", { alpha: false });
 const canvasElement = $("output_canvas");
 const canvasCtx = canvasElement.getContext("2d");
 const viewport = $("viewport");
@@ -337,6 +340,7 @@ async function openCamera(videoConstraints) {
                 reject(err);
             }, FRAME_TIMEOUT_MS);
             video.srcObject = stream;
+            video.play().catch(reject); // gizli videoda otomatik oynatmaya güvenme
         });
     } catch (err) {
         stream.getTracks().forEach((t) => t.stop());
@@ -377,11 +381,11 @@ async function fetchPiFrame() {
     const res = await fetch(`/kamera/kare?sonra=${piFrame}`);
     if (!res.ok) throw new Error(await res.text());
     const bitmap = await createImageBitmap(await res.blob());
-    if (piCanvas.width !== bitmap.width || piCanvas.height !== bitmap.height) {
-        piCanvas.width = bitmap.width;
-        piCanvas.height = bitmap.height;
+    if (frameCanvas.width !== bitmap.width || frameCanvas.height !== bitmap.height) {
+        frameCanvas.width = bitmap.width;
+        frameCanvas.height = bitmap.height;
     }
-    piCtx.drawImage(bitmap, 0, 0);
+    frameCtx.drawImage(bitmap, 0, 0);
     bitmap.close();
     piFrame = Number(res.headers.get("X-Kare"));
 }
@@ -407,8 +411,6 @@ async function openPiCamera() {
     if (!info?.pi) return false;
     loadingSubtext.innerText = "Raspberry Pi kamerası açılıyor";
     await fetchPiFrame();
-    piCanvas.classList.remove("hidden");
-    video.classList.add("hidden");
     runPiCamera();
     return true;
 }
@@ -423,7 +425,7 @@ function setupCanvas(width, height) {
 async function enableCam() {
     let piError = null;
     try {
-        if (await openPiCamera()) return setupCanvas(piCanvas.width, piCanvas.height);
+        if (await openPiCamera()) return setupCanvas(frameCanvas.width, frameCanvas.height);
     } catch (err) {
         console.warn("Pi kamerası açılamadı, tarayıcı kamerası deneniyor:", err);
         piError = err;
@@ -435,6 +437,8 @@ async function enableCam() {
         piError.name = "PiCameraError"; // asıl neden bu; tarayıcının hatası yanıltıcı olur
         throw piError;
     }
+    frameCanvas.width = video.videoWidth;
+    frameCanvas.height = video.videoHeight;
     setupCanvas(video.videoWidth, video.videoHeight);
 }
 
@@ -504,7 +508,8 @@ let detectFailures = 0;
 function detectHands(now) {
     const t0 = performance.now();
     try {
-        results = handLandmarker.detectForVideo(piFrame ? piCanvas : video, now);
+        if (!piFrame) frameCtx.drawImage(video, 0, 0, frameCanvas.width, frameCanvas.height);
+        results = handLandmarker.detectForVideo(frameCanvas, now);
         detectFailures = 0;
     } catch (err) {
         // Tek karelik hata oyunu durdurmasın; sürerse sessiz kalma
@@ -555,13 +560,19 @@ function resetTracking() {
     smoothBox = null;
 }
 
+function fingertip(hand) {
+    const joint = hand[7];
+    const tip = hand[8];
+    return { x: tip.x + (tip.x - joint.x) * TIP_EXTEND, y: tip.y + (tip.y - joint.y) * TIP_EXTEND };
+}
+
 function processGameLogic(landmarks, now) {
     const w = canvasElement.width;
     const h = canvasElement.height;
 
     canvasCtx.fillStyle = COLOR_TIP;
     for (const hand of landmarks) {
-        const tip = hand[8];
+        const tip = fingertip(hand);
         canvasCtx.beginPath();
         canvasCtx.arc(tip.x * w, tip.y * h, 8, 0, 2 * Math.PI);
         canvasCtx.fill();
@@ -574,8 +585,8 @@ function processGameLogic(landmarks, now) {
         return;
     }
 
-    const a = landmarks[0][8];
-    const b = landmarks[1][8];
+    const a = fingertip(landmarks[0]);
+    const b = fingertip(landmarks[1]);
     const raw = {
         left: Math.min(a.x, b.x) * w,
         right: Math.max(a.x, b.x) * w,

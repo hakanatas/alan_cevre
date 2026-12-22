@@ -15,7 +15,8 @@ Oyun kendiliğinden ilerler; her seviyede 3 görev vardır ve görevler her sefe
 | 4 · Usta | İkisi birden | Büyük dikdörtgenler; alttaki canlı sayılar gizli, çocuk kendisi sayar |
 
 - 4. seviye bitince oyun 1. seviyeden yeniden başlar.
-- 30 saniye kameraya el gösterilmezse yeni oyuncu var sayılır ve oyun başa döner.
+- Şekil 2,5 saniye sabit tutulunca cevap kontrol edilir (`HOLD_DURATION`); soru için süre sınırı yoktur.
+- 90 saniye kameraya el gösterilmezse yeni oyuncu var sayılır ve oyun başa döner.
 - Belirli bir seviyeden başlatmak için adresin sonuna `?seviye=3` ekleyin (ör. `http://localhost:8000/?seviye=3`).
 - Görev sayısı, süreler ve seviyeler `script.js` başındaki `TASKS_PER_LEVEL`, `IDLE_RESET_MS` ve `LEVELS` ile değiştirilebilir.
 

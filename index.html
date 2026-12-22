@@ -63,9 +63,9 @@
 
         <!-- Main Viewport -->
         <div id="viewport">
-            <video id="webcam" autoplay playsinline></video>
-            <!-- Raspberry Pi kamera modülünün görüntüsü (sunucu.py üzerinden) -->
-            <canvas id="pi_camera" class="hidden"></canvas>
+            <video id="webcam" autoplay playsinline muted></video>
+            <!-- Ekranda görünen kamera karesi (elin arandığı kare) -->
+            <canvas id="camera_frame"></canvas>
             <canvas id="output_canvas"></canvas>
 
             <!-- Dynamic Hand Overlay UI (Floating Labels) -->
