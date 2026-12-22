@@ -22,7 +22,7 @@ const FRAME_TIMEOUT_MS = 6000;     // kamera açıldıktan sonra ilk kare için 
 const SLOW_CAMERA_MS = 5000;       // bu süreden sonra ekranda neyin beklendiği yazılır
 const SUCCESS_COUNTDOWN = 5;
 const SMOOTHING = 0.5;             // 0 = yumuşatma yok, 1'e yaklaştıkça daha yavaş/sakin
-const TIP_EXTEND = 0.2;            // modelin uç noktası tırnağın ortasında kalır; parmak yönünde bu oranda uzat
+const TIP_EXTEND = 0.42;           // model ucu parmağın etli kısmının ortasına koyar; gerçek uç son boğumun ~%42 ilerisi (fotoğrafta ölçüldü)
 const HYSTERESIS = 0.15;           // birim sınırında titremeyi önleyen ölü bölge
 const LOCAL_MODEL = "hand_landmarker.task"; // repodaki model: çevrimdışı çalışır, 7.8 MB indirme yok
 
@@ -598,7 +598,12 @@ function processGameLogic(landmarks, now) {
     if (!smoothBox) {
         smoothBox = raw;
     } else {
-        for (const k in raw) smoothBox[k] = smoothBox[k] * SMOOTHING + raw[k] * (1 - SMOOTHING);
+        // Yalnızca küçük titremeyi yumuşat; el gerçekten hareket edince çerçeve parmağın gerisinde kalmasın
+        const jitter = pixelsPerUnit / 4;
+        for (const k in raw) {
+            const weight = SMOOTHING * Math.max(0, 1 - Math.abs(raw[k] - smoothBox[k]) / jitter);
+            smoothBox[k] = smoothBox[k] * weight + raw[k] * (1 - weight);
+        }
     }
     const { left, top, right, bottom } = smoothBox;
 
